@@ -18,5 +18,5 @@
     </section>
     {% endif %}
 </div>
-<script type="module" src="{{ get_url(path='reader.js') }}"></script>
+<script type="module" src="{{ get_url(path='reader.js', cachebust=true) }}"></script>
 {% endblock %}
