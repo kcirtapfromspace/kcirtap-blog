@@ -1,0 +1,70 @@
+@use "variables" as *;
+
+#destinations {
+  margin: auto;
+  width: min(24rem, 92vw);
+  max-height: 75dvh;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--bg);
+  font: 0.875rem $font-mono;
+
+  a { display: block; padding: 0.6rem; color: var(--text); }
+  a:hover { color: var(--accent); }
+  &::backdrop { background: rgba(20, 19, 16, 0.45); }
+}
+
+#launch, .terminal-bar button {
+  font: 0.875rem $font-mono;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0.75rem 0;
+}
+
+#launch kbd {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.1rem 0.35rem;
+  color: var(--text-secondary);
+}
+
+#navigator {
+  margin: auto;
+  padding: 0 1rem;
+  width: min(42rem, 96vw);
+  border: 1px solid #464540;
+  border-radius: 0.65rem;
+  background: #191917;
+  color: #faf8f2;
+  font: 0.8125rem/1.5 $font-mono;
+  --accent: #ff8977;
+
+  &::backdrop { background: rgba(20, 19, 16, 0.45); }
+}
+
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#screen { height: min(25rem, 62dvh); overflow: hidden; }
+#terminal-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  button {
+    flex: 1;
+    min-width: 2rem;
+    color: inherit;
+    padding: 0.6rem 0;
+    background: none;
+    font: inherit;
+    border: 0;
+    cursor: pointer;
+  }
+}
+.terminal-help { padding: 0.75rem 0; color: #c9c7bd; font-size: 0.75rem; }
+.terminal-status { position: absolute; width: 1px; height: 1px; overflow: hidden; }

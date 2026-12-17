@@ -1,0 +1,132 @@
+@use "variables" as *;
+
+$serif: Georgia, "Times New Roman", serif;
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.site-logo {
+  flex-shrink: 0;
+  margin-left: -0.75rem;
+  object-fit: contain;
+}
+
+.main > .container:has(.home) { max-width: 63rem; }
+
+.intro {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  margin: 1rem 0 4rem;
+
+  h1 {
+    margin: 0 0 1.25rem;
+    font: 400 clamp(2.75rem, 5.7vw, 4rem)/1.05 $serif;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+
+  p {
+    max-width: min(23em, 93%);
+    text-wrap: pretty;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 1.0625rem;
+  }
+
+  img { width: 100%; }
+}
+
+.listing {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font: 400 1.5rem/1.35 $serif;
+
+  > li { margin: 0; }
+
+  > li > a {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 1rem;
+    padding: 0.625rem 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+
+    &:hover, &:focus-visible {
+      color: var(--accent);
+      text-decoration: none;
+    }
+  }
+
+  time { color: var(--muted); font: 0.875rem/1.5 $font-sans; }
+
+}
+
+.post-header, .page-intro {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1.25rem;
+
+  h1 {
+    font: 400 clamp(2rem, 5vw, 3rem)/1.15 $serif;
+    letter-spacing: -0.04em;
+    overflow-wrap: anywhere;
+  }
+
+  p { margin: 0; color: var(--muted); }
+}
+
+.post-content {
+  font-size: 1.0625rem;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+
+  h2 { margin-top: 1.6em; letter-spacing: -0.025em; }
+  table { display: block; overflow-x: auto; }
+}
+
+@media (max-width: 43rem) {
+  .intro {
+    grid-template-columns: 1fr;
+    margin: 0.5rem 0 2.25rem;
+    gap: 1rem;
+
+    h1 { font-size: clamp(2.25rem, 11vw, 3.5rem); }
+    p { max-width: 25em; font-size: 1rem; }
+    img { max-width: 21rem; justify-self: center; }
+  }
+
+  .listing {
+    font-size: 1.25rem;
+
+    > li > a { gap: 0.75rem; }
+    time { font-size: 0.8125rem; }
+
+  }
+}
+
+.home .posts {
+  border-top: 1px solid var(--border);
+  > li > a { padding: 1.25rem 0; }
+}
+
+.posts > li > a[aria-expanded="true"] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.reader {
+  max-width: 45rem;
+  margin: 1rem auto 2rem;
+
+  .post-content {
+    font-family: $font-sans;
+    margin: 1rem 0;
+  }
+}

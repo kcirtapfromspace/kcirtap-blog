@@ -103,7 +103,7 @@
         });
 
         document.addEventListener('keydown', (event) => {
-            if (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT') return;
+            if (document.querySelector('#navigator[open]') || event.defaultPrevented || event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT') return;
             game.handle_key(event);
         });
 

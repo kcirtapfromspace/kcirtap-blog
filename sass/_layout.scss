@@ -16,85 +16,39 @@
 .header {
   height: $header-height;
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
+  position: relative;
   background-color: var(--bg);
   z-index: 100;
 
   .container {
+    max-width: 63rem;
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
+}
 
-  // Phones: the nav no longer fits beside the title, so stack them
-  @media (max-width: $breakpoint-sm - 1px) {
-    height: auto;
-
-    .container {
-      flex-wrap: wrap;
-      row-gap: $spacing-xs;
-      padding-top: $spacing-sm;
-      padding-bottom: $spacing-sm;
-    }
-
-    .nav {
-      width: 100%;
-      gap: 0;
-      justify-content: space-between;
-    }
-  }
+.header, .footer {
+  font: 0.875rem/1.6 $font-sans;
 }
 
 .site-title {
   display: flex;
   align-items: center;
-  gap: $spacing-sm;
-  font-size: $font-size-lg;
-  font-weight: 600;
   color: var(--text);
-  text-decoration: none;
+  font: 400 clamp(1.05rem, 5vw, 1.5rem)/1.1 Georgia, "Times New Roman", serif;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
 
-  &:hover {
-    color: var(--accent);
-    text-decoration: none;
-  }
+  &:hover { text-decoration: none; color: var(--accent); }
 }
 
-.site-logo {
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 50%;
-  object-fit: cover;
-}
-
-.nav {
-  display: flex;
-  gap: $spacing-md;
-
-  @media (min-width: $breakpoint-md) {
-    gap: $spacing-lg;
-  }
-}
-
-.nav-link {
-  color: var(--text-secondary);
-  font-size: $font-size-sm;
-  text-decoration: none;
-
-  &:hover {
-    color: var(--accent);
-  }
-
-  &.active {
-    color: var(--accent);
-  }
-}
+#launch { flex-shrink: 0; margin-left: 0.75rem; }
 
 // Main content
 .main {
-  min-height: calc(100vh - #{$header-height} - 12rem);
+  min-height: calc(100vh - #{$header-height} - 5.5rem);
   padding: $spacing-xl 0;
 
   @media (min-width: $breakpoint-md) {
@@ -110,6 +64,7 @@
   font-size: $font-size-sm;
 
   .container {
+    max-width: 63rem;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -125,60 +80,38 @@
 .social-links {
   display: flex;
   gap: $spacing-md;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .social-link {
-  color: var(--muted);
-  transition: color $transition-fast;
-
-  &:hover {
-    color: var(--accent);
-  }
+  display: grid;
+  place-items: center;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
 
   svg {
     width: 1.25rem;
     height: 1.25rem;
     fill: currentColor;
   }
-}
 
-// Post list
-.post-list {
-  list-style: none;
-  padding: 0;
-}
-
-.post-item {
-  margin-bottom: $spacing-xl;
-  padding-bottom: $spacing-xl;
-  border-bottom: 1px solid var(--border);
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
-.post-title {
-  font-size: $font-size-xl;
-  margin: 0 0 $spacing-sm;
-
-  a {
-    color: var(--text);
-
-    &:hover {
-      color: var(--accent);
-    }
-  }
-}
-
-.post-meta {
-  color: var(--muted);
-  font-size: $font-size-sm;
-  margin-bottom: $spacing-sm;
-}
-
-.post-summary {
   color: var(--text-secondary);
+  &:hover { color: var(--accent); }
+}
+
+.copyright { text-align: center; }
+
+.post-meta, .post-tags, .tags-list, .post-nav, .pagination, .view-all {
+  font: 0.875rem/1.6 $font-sans;
+}
+
+.post-meta { color: var(--muted); }
+
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2rem;
 }
 
 // Single post
@@ -206,16 +139,14 @@
 
 .tag {
   display: inline-block;
-  padding: $spacing-xs $spacing-sm;
-  background-color: var(--code-bg);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: var(--border);
   color: var(--text-secondary);
   font-size: $font-size-sm;
-  border-radius: $radius-sm;
-  text-decoration: none;
 
   &:hover {
-    background-color: var(--accent);
-    color: white;
+    color: var(--accent);
     text-decoration: none;
   }
 }
@@ -247,7 +178,7 @@
 
 // Page intro
 .page-intro {
-  margin-bottom: $spacing-2xl;
+  margin-bottom: $spacing-sm;
 
   h1 {
     margin-top: 0;
