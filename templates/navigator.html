@@ -28,4 +28,4 @@
     <a data-kind="tags" href="{{ tag.permalink }}">{{ tag.name }}</a>
     {% endfor %}
 </nav>
-<script type="module" src="{{ get_url(path='navigator.js') }}"></script>
+<script type="module" src="{{ get_url(path='navigator.js', cachebust=true) }}"></script>
