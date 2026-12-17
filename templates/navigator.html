@@ -1,0 +1,31 @@
+<dialog id="navigator" aria-label="Site terminal">
+    <div class="terminal-bar">
+        <button id="terminal-label" type="button">Navigation</button>
+        <a id="terminal-page" hidden>open page ↗</a>
+        <button type="button" aria-label="Close terminal">esc ×</button>
+    </div>
+    <div id="screen"></div>
+    <div id="terminal-controls" hidden></div>
+    <div role="status" class="terminal-status"></div>
+    <div class="terminal-help">↑ ↓ select · enter open · tab complete</div>
+</dialog>
+
+<nav id="destinations" popover aria-label="Site navigation">
+    <a href="{{ get_url(path='@/posts/_index.md') }}">Writing</a>
+    <a href="{{ get_url(path='tags') }}">Tags</a>
+    <a href="{{ config.extra.resume_url | default(value=get_url(path='@/resume.md')) }}">Resume <span aria-hidden="true">↗</span></a>
+    <a href="{{ get_url(path='@/about.md') }}">About</a>
+    <a href="{{ config.base_url }}">Home</a>
+    {% for project in config.extra.projects %}
+    <a data-kind="projects" data-alias="{{ project.aliases | default(value='') }}" href="{{ project.url }}">{{ project.name }}</a>
+    {% endfor %}
+    {% set writing = get_section(path="posts/_index.md") %}
+    {% for post in writing.pages %}
+    <a data-kind="posts" href="{{ post.permalink }}">{{ post.title }}</a>
+    {% endfor %}
+    {% set topics = get_taxonomy(kind="tags") %}
+    {% for tag in topics.items %}
+    <a data-kind="tags" href="{{ tag.permalink }}">{{ tag.name }}</a>
+    {% endfor %}
+</nav>
+<script type="module" src="{{ get_url(path='navigator.js') }}"></script>

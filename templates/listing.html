@@ -1,0 +1,14 @@
+{% macro posts(pages) %}
+<ul class="listing posts">
+    {% for post in pages %}
+    <li>
+        <a href="{{ post.permalink }}">
+            <span class="filename">{{ post.title }}</span>
+            {% if post.date %}
+            <time datetime="{{ post.date | date(format='%Y-%m-%d') }}">{{ post.date | date(format="%b %d, %Y") }}</time>
+            {% endif %}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% endmacro %}

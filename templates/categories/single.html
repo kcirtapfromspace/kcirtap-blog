@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "listing.html" as listing %}
 
 {% block title %}Posts in "{{ term.name }}" | {{ config.title }}{% endblock %}
 
@@ -8,30 +9,7 @@
     <p>{{ term.pages | length }} post{% if term.pages | length != 1 %}s{% endif %} in this category.</p>
 </div>
 
-<ul class="post-list">
-    {% for post in term.pages %}
-    <li class="post-item">
-        <h3 class="post-title">
-            <a href="{{ post.permalink }}">{{ post.title }}</a>
-        </h3>
-        <div class="post-meta">
-            <time datetime="{{ post.date | date(format='%Y-%m-%d') }}">
-                {{ post.date | date(format="%B %d, %Y") }}
-            </time>
-            {% if post.reading_time %}
-            <span class="reading-time">&middot; {{ post.reading_time }} min read</span>
-            {% endif %}
-        </div>
-        {% if post.description %}
-        <p class="post-summary">{{ post.description }}</p>
-        {% elif post.extra.excerpt %}
-        <p class="post-summary">{{ post.extra.excerpt }}</p>
-        {% elif post.summary %}
-        <p class="post-summary">{{ post.summary | safe }}</p>
-        {% endif %}
-    </li>
-    {% endfor %}
-</ul>
+{{ listing::posts(pages=term.pages) }}
 
 <a href="{{ get_url(path='categories') }}" class="view-all">&larr; All categories</a>
 {% endblock %}
