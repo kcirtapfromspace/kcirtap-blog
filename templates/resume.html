@@ -11,14 +11,14 @@
 
 {% block head_extra %}
 {% set resume = load_data(path="resume.yaml", format="yaml") %}{% set cv = resume.cv %}
-<link rel="canonical" href="{{ page.extra.canonical | default(value=page.permalink) }}">
+<link rel="canonical" href="{{ page.permalink }}">
 <script type="application/ld+json">
 {
     "@context": "https://schema.org",
     "@type": "Person",
     "name": {{ cv.name | json_encode() | safe }},
     "jobTitle": {{ cv.headline | json_encode() | safe }},
-    "url": {{ page.extra.canonical | default(value=page.permalink) | json_encode() | safe }},
+    "url": {{ page.permalink | json_encode() | safe }},
     "address": { "@type": "PostalAddress", "addressLocality": {{ cv.location | json_encode() | safe }} },
     "sameAs": [{{ config.extra.linkedin | json_encode() | safe }}, {{ config.extra.github | json_encode() | safe }}, {{ cv.website | json_encode() | safe }}]
 }
