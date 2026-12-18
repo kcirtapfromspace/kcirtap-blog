@@ -2,9 +2,21 @@
 {% import "listing.html" as listing %}
 
 {% block content %}
-{% set posts_section = get_section(path="posts/_index.md") %}
-<section class="home" aria-label="All posts">
-    {{ listing::posts(pages=posts_section.pages) }}
-</section>
+<div class="home">
+    <header class="intro">
+        <div>
+            <h1>{{ config.extra.author }}</h1>
+            {{ section.content | safe }}
+        </div>
+        <img src="{{ get_url(path='images/range.svg') }}" width="480" height="260" alt="">
+    </header>
+
+    {% set posts_section = get_section(path="posts/_index.md") %}
+    {% if posts_section.pages %}
+    <section aria-label="All posts">
+        {{ listing::posts(pages=posts_section.pages) }}
+    </section>
+    {% endif %}
+</div>
 <script type="module" src="{{ get_url(path='reader.js', cachebust=true) }}"></script>
 {% endblock %}

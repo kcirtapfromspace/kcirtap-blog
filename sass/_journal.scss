@@ -15,6 +15,30 @@ $serif: Georgia, "Times New Roman", serif;
 
 .main > .container:has(.home) { max-width: 63rem; }
 
+.intro {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  margin: 1rem 0 4rem;
+
+  h1 {
+    margin: 0 0 1.25rem;
+    font: 400 clamp(2.75rem, 5.7vw, 4rem)/1.05 $serif;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+
+  p {
+    max-width: min(23em, 93%);
+    text-wrap: pretty;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 1.0625rem;
+  }
+
+  img { width: 100%; }
+}
+
 .listing {
   list-style: none;
   margin: 0;
@@ -65,6 +89,16 @@ $serif: Georgia, "Times New Roman", serif;
 }
 
 @media (max-width: 43rem) {
+  .intro {
+    grid-template-columns: 1fr;
+    margin: 0.5rem 0 2.25rem;
+    gap: 1rem;
+
+    h1 { font-size: clamp(2.25rem, 11vw, 3.5rem); }
+    p { max-width: 25em; font-size: 1rem; }
+    img { max-width: 21rem; justify-self: center; }
+  }
+
   .listing {
     font-size: 1.25rem;
 
@@ -74,13 +108,9 @@ $serif: Georgia, "Times New Roman", serif;
   }
 }
 
-.main:has(.home) { padding-block: 1.25rem 2.5rem; }
-
 .home .posts {
   font-size: clamp(1.0625rem, 2vw, 1.3125rem);
 
-  > li { border-bottom: 1px solid var(--border); }
-  > li:last-child { border-bottom: 0; }
   > li > a {
     min-height: 2.875rem;
     padding: 0.6875rem 0;
@@ -95,7 +125,6 @@ $serif: Georgia, "Times New Roman", serif;
   top: 0;
   z-index: 1;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
 }
 
 .reader {
