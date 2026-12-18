@@ -2,7 +2,7 @@
 <ul class="listing posts">
     {% for post in pages %}
     <li>
-        <a href="{{ post.permalink }}">
+        <a href="{{ post.permalink }}" title="{{ post.title }}">
             <span class="filename">{{ post.title }}</span>
             {% if post.date %}
             <time datetime="{{ post.date | date(format='%Y-%m-%d') }}">{{ post.date | date(format="%b %d, %Y") }}</time>
