@@ -13,7 +13,7 @@
 <nav id="destinations" popover aria-label="Site navigation">
     <a href="{{ get_url(path='@/posts/_index.md') }}">Writing</a>
     <a href="{{ get_url(path='tags') }}">Tags</a>
-    <a href="{{ config.extra.resume_url | default(value=get_url(path='@/resume.md')) }}">Resume <span aria-hidden="true">↗</span></a>
+    <a href="{{ get_url(path='@/resume.md') }}">Resume</a>
     <a href="{{ get_url(path='@/about.md') }}">About</a>
     <a href="{{ config.base_url }}">Home</a>
     {% for project in config.extra.projects %}
