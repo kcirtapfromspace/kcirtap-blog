@@ -95,6 +95,19 @@ export class TerminalApp {
         Object.assign(this, { write, read, puzzles, open, close, help, fetchRadar });
         this.entries = entries.map(item => ({ ...item, name: clean(item.name) }));
         this.entries.unshift({ name: 'Eventually Correct', kind: 'lab', alias: 'lab 503' });
+        const folder = (name, children) => ({ name, children, kind: 'folder' });
+        const byKind = kind => this.entries.filter(item => item.kind === kind);
+        const interactive = item => item.kind === 'lab' || ['/sudoku/', '/radar/'].includes(item.url?.pathname);
+        const posts = folder('Posts', byKind('posts'));
+        const tags = folder('Tags', byKind('tags'));
+        this.root = [
+            folder('Writing', [posts, tags]),
+            folder('Projects', byKind('projects').filter(item => !interactive(item))),
+            folder('Playground', this.entries.filter(interactive)),
+            ...byKind('pages').filter(item => !['Writing', 'Tags'].includes(item.name)),
+        ];
+        this.folders = [...this.root.filter(item => item.children), posts, tags];
+        this.history = [];
         this.cols = 80;
         this.rows = 24;
         this.visible = [];
@@ -119,10 +132,16 @@ export class TerminalApp {
     search() {
         const query = this.input.toLowerCase().trim().replace(/^(?:ls|cd|open|go)\s+/, '')
             .replace(/^~?\//, '').replace(/\/$/, '').replace(/^read\b/, 'posts').replace(/^whoami$/, 'about');
+        const current = this.history[this.history.length - 1];
+        if (!query) return current ? current.item.children : this.root;
         const [, group, text] = /^(?:(posts|writing|tags|projects)(?:[ /]+|$))?(.*)$/.exec(query);
         const kind = group === 'writing' ? 'posts' : group;
-        return this.entries.filter(item => {
-            if (kind && item.kind !== kind) return !text && item.name.toLowerCase() === group;
+        if (group && !text && !current) return this.folders.filter(item => item.name.toLowerCase() === group);
+        const source = current && (!kind || !text) ? current.item.children : [...this.folders,
+            ...this.entries.filter(item => item.kind !== 'pages' || !['Writing', 'Tags'].includes(item.name))];
+        return source.filter(item => {
+            if (group && !text) return item.name.toLowerCase() === group;
+            if (kind && item.kind !== kind) return false;
             const words = [item.name, item.alias, item.url?.pathname,
                 item.url?.hostname].join(' ').toLowerCase();
             return text.split(/\s+/).every(word => words.includes(word));
@@ -130,15 +149,33 @@ export class TerminalApp {
     }
 
     menu(value = '') {
+        this.history = [];
+        this.showMenu(value);
+    }
+
+    back() {
+        if (this.mode !== 'menu') return this.showMenu(this.input, this.index);
+        if (this.input) return this.showMenu('');
+        const parent = this.history.pop();
+        if (parent) return this.showMenu(parent.input, parent.index);
+        this.close();
+    }
+
+    showMenu(value, index = 0) {
         this.dispose();
         this.mode = 'menu';
         this.input = value;
-        this.index = this.offset = 0;
+        this.index = index;
+        this.offset = 0;
         this.draw();
     }
 
     async visit(item) {
         if (!item) return;
+        if (item.children) {
+            this.history.push({ item, input: this.input, index: this.index });
+            return this.showMenu('');
+        }
         this.dispose();
         const serial = this.serial;
         this.offset = 0;
@@ -191,10 +228,6 @@ export class TerminalApp {
         } else if (this.open) {
             this.open(item.url);
             return;
-        } else if (item.name === 'Writing') return this.menu('posts ');
-        else if (item.name === 'Tags') {
-            this.menu('tags ');
-            this.index = Math.min(1, this.matches.length - 1);
         } else if (item.name === 'Home') return this.menu();
         else {
             this.mode = 'read';
@@ -210,8 +243,7 @@ export class TerminalApp {
     key(key) {
         if (key === '\x03' || key === '\x04') return this.close();
         if (key === '\x1b' || (this.mode !== 'menu' && key === 'q' && this.mode !== 'lab')) {
-            if (this.mode === 'menu' && !this.input) return this.close();
-            return this.menu();
+            return this.back();
         }
         const direction = arrows[key] || key;
         if (this.mode === 'game') this.game.key(direction);
@@ -224,7 +256,7 @@ export class TerminalApp {
             if (key === '\r' || key === '\n') {
                 if (this.mode === 'menu') return this.visit(this.matches[this.index]);
                 const command = this.command.trim();
-                if (['q','exit'].includes(command)) return this.menu();
+                if (['q','exit'].includes(command)) return this.back();
                 this.text = command === 'help' ? Object.keys(lab).filter(x => !x.startsWith('fix')).join('\n') +
                     '\nfix app=<label>\nq to return' : Object.hasOwn(lab, command) ? lab[command] : 'Try help or hint.';
                 this.command = '';
@@ -254,21 +286,24 @@ export class TerminalApp {
         };
         if (this.mode === 'menu') {
             this.matches = this.search();
-            hint = '↑ ↓ select · enter open · tab complete';
-            if (!this.input && h >= 13 && w >= 26) {
+            const section = this.history.map(entry => entry.item.name).join(' / ');
+            hint = section || this.input ? '↑ ↓ select · enter open · esc back' : '↑ ↓ select · enter open · type to search';
+            if (!section && !this.input && h >= 13 && w >= 26) {
                 lines.push('       /\\    ' + red + '●' + reset, '   /\\/  \\_/\\   kcirtap.io', '  /          \\');
             }
+            if (section) lines.push(section.slice(0, w));
             prompt(this.input);
-            lines.push(this.input ? '' : 'posts · tags · projects');
+            lines.push('');
             this.firstRow = lines.length;
             const start = Math.max(0, this.index - (h - lines.length) + 1);
             this.visible = this.matches.slice(start, start + h - lines.length);
             if (!this.visible.length) lines.push('No matches');
             for (const item of this.visible) {
                 const active = item === this.matches[this.index];
-                const room = w < 40 ? w - 3 : w - 13;
+                const suffix = item.children ? ' ›' : this.input && !section && w >= 40 ? '  ' + item.kind : '';
+                const room = w - 2 - suffix.length;
                 const name = item.name.length > room ? item.name.slice(0, room - 1) + '…' : item.name;
-                lines.push((active ? red + '> ' : '  ') + (w < 40 ? name : name.padEnd(w - 11) + item.kind) + reset);
+                lines.push((active ? red + '> ' : '  ') + (name + suffix) + reset);
             }
         } else {
             lines.push(red + this.title.slice(0, w) + reset);
