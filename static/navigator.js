@@ -8,11 +8,13 @@ let term, fit, ready, app;
 const controls = dialog.querySelector('#terminal-controls');
 const page = dialog.querySelector('#terminal-page');
 function updateControls() {
+    const canGoBack = app.mode !== 'menu' || app.history.length > 0 || !!app.input;
+    const label = dialog.querySelector('#terminal-label');
+    label.disabled = !canGoBack;
+    label.textContent = canGoBack ? '← back' : 'Navigation';
     if (controls.dataset.mode === app.mode) return;
     controls.dataset.mode = app.mode;
     const menu = app.mode === 'menu';
-    dialog.querySelector("#terminal-label").disabled = menu;
-    dialog.querySelector('#terminal-label').textContent = menu ? 'Navigation' : '← menu';
     page.hidden = menu || !app.page;
     if (!page.hidden) page.href = app.page;
     controls.replaceChildren();
@@ -38,7 +40,7 @@ async function read(item) {
 async function setup() {
     // The pinned browser bundle embeds Ghostty's VT WebAssembly module.
     const [ghostty, { TerminalApp }] = await Promise.all([
-        import('./vendor/ghostty-web-0.4.0/ghostty-web.js'), import('./terminal/app.js'),
+        import('./vendor/ghostty-web-0.4.0/ghostty-web.js'), import('./terminal/app.js?v=menus1'),
     ]);
     await ghostty.init();
     screen.replaceChildren();
@@ -131,7 +133,7 @@ async function openTerminal() {
 launch.removeAttribute('popovertarget');
 launch.onclick = openTerminal;
 dialog.addEventListener('close', () => app?.dispose());
-dialog.querySelector('#terminal-label').onclick = () => { app?.menu(); term?.focus(); };
+dialog.querySelector('#terminal-label').onclick = () => { app?.back(); term?.focus(); };
 dialog.querySelector('[aria-label="Close terminal"]').onclick = () => dialog.close();
 dialog.addEventListener('click', event => {
     const box = dialog.getBoundingClientRect();
@@ -142,7 +144,7 @@ document.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
     if (dialog.open) {
         if (event.key === 'Escape') {
-            if (app && app.mode !== 'menu') app.menu();
+            if (app) app.back();
             else dialog.close();
         } else if (event.key === 'Tab' && !event.shiftKey && app?.mode === 'menu' && screen.contains(event.target)) {
             app.key('\t');
