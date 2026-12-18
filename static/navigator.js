@@ -40,7 +40,7 @@ async function read(item) {
 async function setup() {
     // The pinned browser bundle embeds Ghostty's VT WebAssembly module.
     const [ghostty, { TerminalApp }] = await Promise.all([
-        import('./vendor/ghostty-web-0.4.0/ghostty-web.js'), import('./terminal/app.js?v=menus1'),
+        import('./vendor/ghostty-web-0.4.0/ghostty-web.js'), import('./terminal/app.js?h=1cf75e945871bce42136'),
     ]);
     await ghostty.init();
     screen.replaceChildren();
