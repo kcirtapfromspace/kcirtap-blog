@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: site
-          image: ghcr.io/kcirtapfromspace/kcirtap-blog:561e060
+          image: ghcr.io/kcirtapfromspace/kcirtap-blog:ab95428
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

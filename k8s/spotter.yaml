@@ -47,7 +47,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: spotter
-          image: ghcr.io/kcirtapfromspace/kcirtap-blog:spotter-eaf8b751b92e
+          image: ghcr.io/kcirtapfromspace/kcirtap-blog:spotter-6fd1debfa427
           ports:
             - name: http
               containerPort: 8080
