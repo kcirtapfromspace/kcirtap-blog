@@ -48,3 +48,75 @@ test "a glimpse is not a flight" {
         assert stats.total == 0
     }
 }
+
+fn parked() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM airborne".scalar<i64>()? }
+
+test "a flight cut by a restart is logged once and whole" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        let whole = passing(0x4CC001, "ICE671")
+        let half = passing(0x4CC001, "ICE671")
+        half.points.truncate(half.points.len() / 2)
+        park(mut stats, half, half.points[half.points.len() - 1].t)?
+        assert stats.total == 0
+        assert spotter.flights.stats()?.total == 0
+        assert parked()? == 1
+
+        let tracker = spotter.track.Tracker.new()
+        unpark(mut tracker)?
+        for i in half.points.len()..whole.points.len() {
+            let p = whole.points[i]
+            let seen = spotter.feed.Aircraft { addr: 0x4CC001, lat: p.lat, lon: p.lon, alt_baro: p.alt, gs: p.gs }
+            assert tracker.ingest(spotter.feed.Update { now: p.t, aircraft: [seen] }).is_empty()
+        }
+        for trail in tracker.drain() {
+            assert trail.points.len() == whole.points.len()
+            assert trail.callsign == "ICE671"
+            let _ = record(mut stats, trail)?
+        }
+        assert stats.total == 1
+        assert parked()? == 0
+    }
+}
+
+test "an opted-out address is not written down at shutdown" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        let trail = passing(0xA00002, "N2AA")
+        let end = trail.points[trail.points.len() - 1].t
+        park(mut stats, trail, end + 5)?
+        assert stats.total == 0
+        assert parked()? == 0
+        park(mut stats, trail, end + 300)?
+        assert stats.total == 1
+        assert parked()? == 0
+    }
+}
+
+test "flights split by older restarts are joined" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        for part in 0..3i64 {
+            let trail = passing(0x4CC001, if part == 0 { "" } else { "ICE671" })
+            for i in 0..trail.points.len() { trail.points[i].t += part * 3000 }
+            let _ = record(mut stats, trail)?
+        }
+        let _ = record(mut stats, passing(0xA00002, "N2AA"))?
+        let _ = record(mut stats, passing(0xA00002, "N2AA"))?
+        let before = select(sql"WHERE addr != 0 ORDER BY id")?
+        assert before[1].started - before[0].ended > spotter.track.GAP
+        assert !join_split(10_000)?
+
+        let _ = sql"UPDATE flight SET ended = started - 100 + 3000 WHERE id = ${before[0].id}".exec()?
+        assert join_split(10_000)?
+        let after = select(sql"WHERE addr != 0 ORDER BY id")?
+        assert after.len() == 2
+        assert after[0].id == before[0].id
+        assert after[0].ended == before[1].ended
+        assert after[0].callsign == "ICE671"
+        assert after[0].operator == "Icelandair"
+        assert parse_trail(trail_json(after[0].id)?)?.len() >= 4
+        assert spotter.flights.stats()?.total == 4
+        assert !join_split(10_000)?
+    }
+}

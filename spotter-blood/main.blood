@@ -102,6 +102,7 @@ fn poll(state: std.sync.Mutex<State>, zone: time.TimeZone, stop: std.sync.WaitFl
     fails { sql.Error }
 {
     let tracker = spotter.track.Tracker.new()
+    spotter.flights.unpark(mut tracker)?
     let last: i64 = 0
     let next_chores: i64 = 0
     let next_shell: i64 = 0
@@ -118,6 +119,10 @@ fn poll(state: std.sync.Mutex<State>, zone: time.TimeZone, stop: std.sync.WaitFl
         if now >= next_chores {
             next_chores = now + 3600
             spotter.flights.forget_old(now)?
+            if spotter.flights.join_split(now)? {
+                let joined = spotter.flights.stats()?
+                state.with { mut s => s.stats = move joined }
+            }
             state.with({ mut s => spotter.page.thin(s.stats, zone, now)? })
             if spotter.airframes.stale(now)? {
                 refresh_lists(settings.airlines_url)?
@@ -150,7 +155,7 @@ fn poll(state: std.sync.Mutex<State>, zone: time.TimeZone, stop: std.sync.WaitFl
         if spent < POLL_NS { let _ = stop.wait_timeout(POLL_NS - spent) }
     }
     for trail in tracker.drain() {
-        let _ = state.with({ mut s => spotter.flights.record(mut s.stats, trail)? })
+        state.with({ mut s => spotter.flights.park(mut s.stats, trail, last)? })
     }
 }
 
