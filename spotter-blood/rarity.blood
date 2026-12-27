@@ -82,6 +82,21 @@ fn Stats.one_of(s: Stats, count: u32) -> str {
     else { "about 1 in ${thousands(s.total / count)} flights here" }
 }
 
+/// What is unusual about the path itself, strongest first. Empty for a flight that just passes.
+pub fn Stats.pattern(s: Stats, shape: spotter.track.Shape) -> Vec<Reason> {
+    let out: Vec<Reason> = []
+    if shape.loops >= 2 {
+        let prior = 0.15 * std.f64.pow(0.75, shape.loops.to_f64())
+        out.push(Reason { bits: s.bits(at_least(s.loops, shape.loops), prior), text: "Circled ${shape.loops} times" })
+    }
+    if shape.legs >= 4 {
+        let prior = 0.1 * std.f64.pow(0.7, shape.legs.to_f64())
+        out.push(Reason { bits: s.bits(at_least(s.legs, shape.legs), prior), text: "Flew ${shape.legs} back-and-forth passes" })
+    }
+    out.sort_by { a, b => by_size(b.bits, a.bits) }
+    out
+}
+
 /// Reasons, strongest first, and the score they add up to.
 pub fn Stats.score(s: Stats, flight: spotter.flights.Flight) -> (f64, Vec<Reason>) {
     let reasons: Vec<Reason> = []
@@ -116,14 +131,7 @@ pub fn Stats.score(s: Stats, flight: spotter.flights.Flight) -> (f64, Vec<Reason
     }
 
     let shape = flight.shape
-    if shape.loops >= 2 {
-        let prior = 0.15 * std.f64.pow(0.75, shape.loops.to_f64())
-        reasons.push(Reason { bits: s.bits(at_least(s.loops, shape.loops), prior), text: "Circled ${shape.loops} times" })
-    }
-    if shape.legs >= 4 {
-        let prior = 0.1 * std.f64.pow(0.7, shape.legs.to_f64())
-        reasons.push(Reason { bits: s.bits(at_least(s.legs, shape.legs), prior), text: "Flew ${shape.legs} back-and-forth passes" })
-    }
+    for reason in move s.pattern(shape) { reasons.push(move reason) }
     if shape.max_alt >= 45_000 {
         let prior = std.f64.exp2((38_000 - shape.max_alt).to_f64() / 1500.0)
         let count = at_least(s.alt, shape.max_alt.to_u32() / 1000)

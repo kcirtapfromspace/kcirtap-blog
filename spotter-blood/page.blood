@@ -5,8 +5,8 @@ namespace spotter.page
 const RECEIVER_LAT: f64 = 39.77
 const RECEIVER_LON: f64 = -105.02
 const DAYS: u64 = 14
-const PER_DAY: u64 = 6
-const BEST: u64 = 6
+const PER_LIST: u64 = 6
+const PATTERNS: u64 = 3
 
 /// What the blog's template calls the page. Flight pages put their own title here.
 const TITLE: str = "Rare flights over Denver"
@@ -58,6 +58,8 @@ fn Local.format(l: Local, fmt: str) -> str {
 pub struct Scored {
     pub flight: spotter.flights.Flight
     pub score: f64
+    /// Bits for the path alone, 0 when it just passes.
+    pub pattern: f64
     pub reasons: Vec<spotter.rarity.Reason>
     pub day: i64
 }
@@ -70,58 +72,79 @@ pub struct Choice {
 }
 
 /// The best flights of each recent day, and the best overall. An aircraft appears once in each
-/// list, with its best flight.
+/// list.
 pub fn choose(move all: Vec<Scored>) -> Choice {
     let flights = move all
-    flights.retain { f => f.score >= spotter.flights.KEEP_BITS }
     flights.sort_by { a, b => spotter.rarity.by_size(b.score, a.score) }
 
-    let best: Vec<u64> = []
     let dates: Vec<i64> = []
-    let seen: Set<u32> = Set.new()
-    for i in 0..flights.len() {
-        dates.push(flights[i].day)
-        if best.len() < BEST && seen.insert(flights[i].flight.addr) { best.push(i) }
-    }
+    for f in flights { dates.push(f.day) }
     dates.sort_by { a, b => b.cmp(a) }
     dates.dedup()
     if dates.len() > DAYS { dates.truncate(DAYS) }
 
-    let days: Vec<Vec<u64>> = []
-    for _ in dates { days.push([]) }
-    seen.clear()
-    for i in 0..flights.len() {
-        for d in 0..dates.len() {
-            if dates[d] == flights[i].day && seen.insert(flights[i].flight.addr) && days[d].len() < PER_DAY {
-                days[d].push(i)
-            }
-        }
-    }
+    let overall: Vec<Vec<u64>> = pick(flights, 1, { _ => .Some(0) })
+    let days = pick(flights, dates.len(), { f => try dates.index_of(f.day) })
     days.retain { day => !day.is_empty() }
-    Choice { flights, days, best }
+    Choice { flights, days, best: overall.pop() ?? [] }
 }
 
-@derive(Copy)
-struct Ranked {
-    day: i64
-    score: f64
-    id: i64
+/// Fills `n` lists from flights sorted by score. Rare aircraft mostly fly straight past, so half
+/// of each list is for the most unusual paths, and those come first.
+fn pick(flights: [Scored], n: u64, list_of: Scored -> Option<u64>) -> Vec<Vec<u64>> {
+    let lists: Vec<Vec<u64>> = []
+    for _ in 0..n { lists.push([]) }
+    let seen: Set<u32> = Set.new()
+    let patterns: Vec<u64> = []
+    for i in 0..flights.len() { if flights[i].pattern > 0.0 { patterns.push(i) } }
+    patterns.sort_by { a, b => spotter.rarity.by_size(flights[b].pattern, flights[a].pattern) }
+    for i in patterns {
+        if list_of(flights[i]) is .Some(d) {
+            if lists[d].len() < PATTERNS && seen.insert(flights[i].flight.addr) { lists[d].push(i) }
+        }
+    }
+    for i in 0..flights.len() {
+        if flights[i].score < spotter.flights.KEEP_BITS { break }
+        if list_of(flights[i]) is .Some(d) {
+            if lists[d].len() < PER_LIST && seen.insert(flights[i].flight.addr) { lists[d].push(i) }
+        }
+    }
+    lists
+}
+
+fn scored(stats: spotter.rarity.Stats, zone: time.TimeZone, move flight: spotter.flights.Flight) -> Scored {
+    let (score, reasons) = stats.score(flight)
+    let patterns = stats.pattern(flight.shape)
+    let pattern = if patterns.is_empty() { 0.0 } else { patterns[0].bits }
+    let day = local(zone, flight.ended).day
+    Scored { flight, score, pattern, reasons, day }
 }
 
 /// Days that have left the index keep only the flights it last showed, so links to those still
 /// work and the log stays small.
 pub fn thin(stats: spotter.rarity.Stats, zone: time.TimeZone, now: i64) needs { sql.Db } fails { sql.Error } {
     let cutoff = local(zone, now).day - DAYS.to_i64() - 1
-    let old: Vec<Ranked> = []
-    for flight in spotter.flights.kept()? {
-        let day = local(zone, flight.ended).day
-        if day < cutoff { old.push(Ranked { day, score: stats.score(flight).0, id: flight.id }) }
+    let old: Vec<Scored> = []
+    let dates: Vec<i64> = []
+    for flight in move spotter.flights.kept()? {
+        let item = scored(stats, zone, move flight)
+        if item.day < cutoff {
+            dates.push(item.day)
+            old.push(move item)
+        }
     }
-    old.sort_by { a, b => if a.day == b.day { spotter.rarity.by_size(b.score, a.score) } else { a.day.cmp(b.day) } }
-    let rank: u64 = 0
-    for i in 0..old.len() {
-        rank = if i > 0 && old[i].day == old[i - 1].day { rank + 1 } else { 0 }
-        if rank >= PER_DAY { let _ = sql"UPDATE flight SET trail = NULL WHERE id = ${old[i].id}".exec()? }
+    old.sort_by { a, b => spotter.rarity.by_size(b.score, a.score) }
+    dates.sort()
+    dates.dedup()
+    let shown: Set<i64> = Set.new()
+    // One day at a time: an aircraft may have been shown on several of them.
+    for date in dates {
+        for i in pick(old, 1, { f => if f.day == date { .Some(0) } else { .None } })[0] {
+            let _ = shown.insert(old[i].flight.id)
+        }
+    }
+    for item in old {
+        if !shown.contains(item.flight.id) { let _ = sql"UPDATE flight SET trail = NULL WHERE id = ${item.flight.id}".exec()? }
     }
 }
 
@@ -129,13 +152,9 @@ pub fn index(stats: spotter.rarity.Stats, zone: time.TimeZone, quiet_since: Opti
     needs { sql.Db }
     fails { sql.Error, std.json.Bad }
 {
-    let scored: Vec<Scored> = []
-    for flight in move spotter.flights.kept()? {
-        let (score, reasons) = stats.score(flight)
-        let day = local(zone, flight.ended).day
-        scored.push(Scored { flight, score, reasons, day })
-    }
-    let chosen = choose(move scored)
+    let all: Vec<Scored> = []
+    for flight in move spotter.flights.kept()? { all.push(scored(stats, zone, move flight)) }
+    let chosen = choose(move all)
 
     let body = ""
     if sql"SELECT min(started) FROM flight".scalar<Option<i64>>()? is .Some(since) {
@@ -165,7 +184,7 @@ pub fn index(stats: spotter.rarity.Stats, zone: time.TimeZone, quiet_since: Opti
 
 const LEGEND: str = "<p class=flights-legend>Altitude <span class=a0>under 10,000 ft</span> <span class=a1>10,000</span> <span class=a2>25,000</span> <span class=a3>40,000 and up</span></p>"
 
-const HOW: str = "<h2>How flights get here</h2><p>Nobody picks these. A small service listens to the same receiver as the <a href=/radar/>live radar</a>, logs every flight, and works out how often this antenna has heard the same aircraft type, operator, country of registration, altitude, speed and shape of trail. The least likely flights land here within about ten minutes of going out of range. When something becomes a regular, it drops off by itself.</p><p>The drawings are the ground tracks as received, north up. Each has its own scale. Aircraft whose owners have asked not to be tracked in public (the FAA's LADD and PIA lists) are counted but never shown.</p><p>Aircraft details come from <a href=https://github.com/wiedehopf/tar1090-db>tar1090-db</a> and <a href=https://github.com/sdr-enthusiasts/plane-alert-db>plane-alert-db</a>, which is available under the <a href=https://opendatacommons.org/licenses/odbl/1-0/>Open Database License</a>. Photos come from <a href=https://www.planespotters.net>Planespotters.net</a> and belong to their photographers. They show the aircraft itself, matched by its ICAO address, on some other day.</p>"
+const HOW: str = "<h2>How flights get here</h2><p>Nobody picks these. A small service listens to the same receiver as the <a href=/radar/>live radar</a>, logs every flight, and works out how often this antenna has heard the same aircraft type, operator, country of registration, altitude, speed and shape of trail. Up to three places a day go to the most unusual paths and the rest to the rarest aircraft, within about ten minutes of going out of range. When something becomes a regular, it drops off by itself.</p><p>The drawings are the ground tracks as received, north up. Each has its own scale. Aircraft whose owners have asked not to be tracked in public (the FAA's LADD and PIA lists) are counted but never shown.</p><p>Aircraft details come from <a href=https://github.com/wiedehopf/tar1090-db>tar1090-db</a> and <a href=https://github.com/sdr-enthusiasts/plane-alert-db>plane-alert-db</a>, which is available under the <a href=https://opendatacommons.org/licenses/odbl/1-0/>Open Database License</a>. Photos come from <a href=https://www.planespotters.net>Planespotters.net</a> and belong to their photographers. They show the aircraft itself, matched by its ICAO address, on some other day.</p>"
 
 fn section(mut body: str, zone: time.TimeZone, title: str, chosen: Choice, picks: [u64])
     needs { sql.Db }
