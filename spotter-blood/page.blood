@@ -1,0 +1,348 @@
+/// The HTML the service writes into the blog's own page.
+namespace spotter.page
+
+/// The receiver as the public radar page already gives it, to about half a mile.
+const RECEIVER_LAT: f64 = 39.77
+const RECEIVER_LON: f64 = -105.02
+const DAYS: u64 = 14
+const PER_DAY: u64 = 6
+const BEST: u64 = 6
+
+/// What the blog's template calls the page. Flight pages put their own title here.
+const TITLE: str = "Rare flights over Denver"
+const URL: str = "https://kcirtap.io/flights/"
+const SLOT: str = "<flight-log>"
+const SLOT_END: str = "</flight-log>"
+
+pub struct Page {
+    pub title: str
+    pub path: str
+    pub body: str
+}
+
+/// Puts a page into the blog's shell, or `None` when the shell has no slot for it.
+pub fn fill(shell: str, page: Page) -> Option<str> {
+    let start = shell.find(SLOT) catch { NotFound {} => return .None }
+    let end = shell.find_from(SLOT_END, start) catch { NotFound {} => return .None }
+    let before = shell[..start].clone()
+    let after = shell[end..].clone()
+    let out = retitle(before, page)
+    out.push(SLOT)
+    out.push(page.body)
+    out.push(retitle(after, page))
+    .Some(out)
+}
+
+fn retitle(html: str, page: Page) -> str {
+    html.replace(TITLE, escape(page.title)).replace(URL, "$URL${page.path}")
+}
+
+/// A time in Denver, and the days since 1970 there.
+pub struct Local {
+    pub at: std.time.DateTime
+    pub day: i64
+    pub zone: str
+}
+
+pub fn local(zone: time.TimeZone, t: i64) -> Local {
+    let ns = std.num.clamp(t, 0, 9_000_000_000) * 1_000_000_000
+    let at = zone.date_time_at(std.time.Timestamp { ns })
+    Local { at, day: std.time.days_from_civil(at.date), zone: zone.offset_at(t).abbrev }
+}
+
+/// Like `strftime`, with `%-d` for a day without its leading zero.
+fn Local.format(l: Local, fmt: str) -> str {
+    std.time.format_civil(l.at, fmt.replace("%-d", "${l.at.date.day.to_u64()}"))
+}
+
+pub struct Scored {
+    pub flight: spotter.flights.Flight
+    pub score: f64
+    pub reasons: Vec<spotter.rarity.Reason>
+    pub day: i64
+}
+
+/// Which flights to show, as positions in `flights`.
+pub struct Choice {
+    pub flights: Vec<Scored>
+    pub days: Vec<Vec<u64>>
+    pub best: Vec<u64>
+}
+
+/// The best flights of each recent day, and the best overall. An aircraft appears once in each
+/// list, with its best flight.
+pub fn choose(move all: Vec<Scored>) -> Choice {
+    let flights = move all
+    flights.retain { f => f.score >= spotter.flights.KEEP_BITS }
+    flights.sort_by { a, b => spotter.rarity.by_size(b.score, a.score) }
+
+    let best: Vec<u64> = []
+    let dates: Vec<i64> = []
+    let seen: Set<u32> = Set.new()
+    for i in 0..flights.len() {
+        dates.push(flights[i].day)
+        if best.len() < BEST && seen.insert(flights[i].flight.addr) { best.push(i) }
+    }
+    dates.sort_by { a, b => b.cmp(a) }
+    dates.dedup()
+    if dates.len() > DAYS { dates.truncate(DAYS) }
+
+    let days: Vec<Vec<u64>> = []
+    for _ in dates { days.push([]) }
+    seen.clear()
+    for i in 0..flights.len() {
+        for d in 0..dates.len() {
+            if dates[d] == flights[i].day && seen.insert(flights[i].flight.addr) && days[d].len() < PER_DAY {
+                days[d].push(i)
+            }
+        }
+    }
+    days.retain { day => !day.is_empty() }
+    Choice { flights, days, best }
+}
+
+@derive(Copy)
+struct Ranked {
+    day: i64
+    score: f64
+    id: i64
+}
+
+/// Days that have left the index keep only the flights it last showed, so links to those still
+/// work and the log stays small.
+pub fn thin(stats: spotter.rarity.Stats, zone: time.TimeZone, now: i64) needs { sql.Db } fails { sql.Error } {
+    let cutoff = local(zone, now).day - DAYS.to_i64() - 1
+    let old: Vec<Ranked> = []
+    for flight in spotter.flights.kept()? {
+        let day = local(zone, flight.ended).day
+        if day < cutoff { old.push(Ranked { day, score: stats.score(flight).0, id: flight.id }) }
+    }
+    old.sort_by { a, b => if a.day == b.day { spotter.rarity.by_size(b.score, a.score) } else { a.day.cmp(b.day) } }
+    let rank: u64 = 0
+    for i in 0..old.len() {
+        rank = if i > 0 && old[i].day == old[i - 1].day { rank + 1 } else { 0 }
+        if rank >= PER_DAY { let _ = sql"UPDATE flight SET trail = NULL WHERE id = ${old[i].id}".exec()? }
+    }
+}
+
+pub fn index(stats: spotter.rarity.Stats, zone: time.TimeZone, quiet_since: Option<i64>) -> Page
+    needs { sql.Db }
+    fails { sql.Error, std.json.Bad }
+{
+    let scored: Vec<Scored> = []
+    for flight in move spotter.flights.kept()? {
+        let (score, reasons) = stats.score(flight)
+        let day = local(zone, flight.ended).day
+        scored.push(Scored { flight, score, reasons, day })
+    }
+    let chosen = choose(move scored)
+
+    let body = ""
+    if sql"SELECT min(started) FROM flight".scalar<Option<i64>>()? is .Some(since) {
+        let count = spotter.rarity.thousands(stats.total)
+        let types = spotter.rarity.thousands(stats.types_seen())
+        let date = local(zone, since).format("%-d %B %Y")
+        body.push("<p class=flights-count>$count flights and $types aircraft types logged since $date.</p>")
+    }
+    if quiet_since is .Some(since) {
+        let when = local(zone, since).format("%-d %B, %H:%M")
+        body.push("<p class=flights-quiet>The receiver has been quiet since $when.</p>")
+    }
+    if chosen.flights.is_empty() {
+        body.push("<p>Nothing unusual yet. The log compares each flight with the ones before it, so the first rare ones show up after a few hours.</p>")
+    } else {
+        body.push(LEGEND)
+    }
+    // Until a few days have passed this would repeat the lists below it.
+    if chosen.days.len() > 3 { section(mut body, zone, "Rarest so far", chosen, chosen.best)? }
+    for day in chosen.days {
+        let title = local(zone, chosen.flights[day[0]].flight.ended).format("%A %-d %B")
+        section(mut body, zone, title, chosen, day)?
+    }
+    body.push(HOW)
+    Page { title: TITLE, path: "", body }
+}
+
+const LEGEND: str = "<p class=flights-legend>Altitude <span class=a0>under 10,000 ft</span> <span class=a1>10,000</span> <span class=a2>25,000</span> <span class=a3>40,000 and up</span></p>"
+
+const HOW: str = "<h2>How flights get here</h2><p>Nobody picks these. A small service listens to the same receiver as the <a href=/radar/>live radar</a>, logs every flight, and works out how often this antenna has heard the same aircraft type, operator, country of registration, altitude, speed and shape of trail. The least likely flights land here within about ten minutes of going out of range. When something becomes a regular, it drops off by itself.</p><p>The drawings are the ground tracks as received, north up. Each has its own scale. Aircraft whose owners have asked not to be tracked in public (the FAA's LADD and PIA lists) are counted but never shown.</p><p>Aircraft details come from <a href=https://github.com/wiedehopf/tar1090-db>tar1090-db</a> and <a href=https://github.com/sdr-enthusiasts/plane-alert-db>plane-alert-db</a>, which is available under the <a href=https://opendatacommons.org/licenses/odbl/1-0/>Open Database License</a>. Photos come from <a href=https://www.planespotters.net>Planespotters.net</a> and belong to their photographers. They show the aircraft itself, matched by its ICAO address, on some other day.</p>"
+
+fn section(mut body: str, zone: time.TimeZone, title: str, chosen: Choice, picks: [u64])
+    needs { sql.Db }
+    fails { sql.Error, std.json.Bad }
+{
+    body.push("<h2>$title</h2><ul class=flights>")
+    for i in picks {
+        let item = chosen.flights[i]
+        let points = spotter.flights.parse_trail(spotter.flights.trail_json(item.flight.id)?)?
+        card(mut body, zone, item, points)
+    }
+    body.push("</ul>")
+}
+
+fn title(flight: spotter.flights.Flight) -> str {
+    if !flight.name.is_empty() { flight.name.clone() }
+    else if !flight.icao_type.is_empty() { flight.icao_type.clone() }
+    else { "Unidentified aircraft" }
+}
+
+fn who(flight: spotter.flights.Flight) -> str {
+    let id = if flight.callsign.is_empty() { flight.reg.clone() } else { flight.callsign.clone() }
+    if flight.operator.is_empty() { id }
+    else if id.is_empty() { flight.operator.clone() }
+    else { "${flight.operator} · $id" }
+}
+
+fn card(mut out: str, zone: time.TimeZone, item: Scored, points: [spotter.track.Point]) {
+    let flight = item.flight
+    out.push("<li><a href=/flights/${flight.id}/>${signature(points)}<h3>${escape(title(flight))}</h3><p class=flights-who>${escape(who(flight))}</p></a><ul class=flights-why>")
+    for i in 0..std.num.min(item.reasons.len(), 2) { out.push("<li>${escape(item.reasons[i].text)}</li>") }
+    out.push("</ul><time>${local(zone, flight.started).format("%-d %b, %H:%M")}</time></li>")
+}
+
+fn fact(mut out: str, term: str, value: str) {
+    if !value.is_empty() { out.push("<div><dt>$term</dt><dd>${escape(value)}</dd></div>") }
+}
+
+pub fn flight(stats: spotter.rarity.Stats, zone: time.TimeZone, id: i64) -> Option<Page>
+    needs { sql.Db }
+    fails { sql.Error, std.json.Bad }
+{
+    let .Some(flight) = spotter.flights.find(id)? else { return .None }
+    let trail = spotter.flights.trail_json(id)?
+    let points = spotter.flights.parse_trail(trail)?
+    let body = "<p><a href=/flights/>← All rare flights</a></p><ul class=flights-why>"
+    let (_, reasons) = stats.score(flight)
+    for reason in reasons { body.push("<li>${escape(reason.text)}</li>") }
+    // The page's script fills the figure with a photo of this very aircraft.
+    let hex = std.text.fmt_hex_u64_upper(flight.addr.to_u64(), 6)
+    body.push("</ul><figure class=flights-photo data-hex=$hex hidden></figure>$LEGEND<div id=flight-map>${signature(points)}</div>${profile(points, zone)}<dl class=flights-facts>")
+
+    let near = std.f64.MAX
+    let far = 0.0
+    for p in points {
+        let d = spotter.track.distance_nm(RECEIVER_LAT, RECEIVER_LON, p.lat, p.lon)
+        near = std.f64.min(near, d)
+        far = std.f64.max(far, d)
+    }
+    let end = local(zone, flight.ended)
+    let heard = local(zone, flight.started).format("%A %-d %B %Y, %H:%M")
+    fact(mut body, "Heard", "$heard to ${end.format("%H:%M")} ${end.zone}")
+    fact(mut body, "Callsign", flight.callsign)
+    fact(mut body, "Registration", flight.reg)
+    fact(mut body, "Type code", flight.icao_type)
+    fact(mut body, "Operator", flight.operator)
+    fact(mut body, "Registered in", flight.country)
+    fact(mut body, "Highest", "${spotter.rarity.thousands(std.num.max(flight.shape.max_alt, 0).to_u32())} ft")
+    if flight.shape.max_gs > 0 { fact(mut body, "Fastest", "${flight.shape.max_gs} kt over the ground") }
+    fact(mut body, "From the antenna", "${fixed(near, 0)} to ${fixed(far, 0)} nm")
+    body.push("</dl><script type=application/json id=flight-trail>$trail</script>")
+    .Some(Page { title: title(flight), path: "$id/", body })
+}
+
+pub fn missing() -> Page {
+    Page {
+        title: "No such flight"
+        path: ""
+        body: "<p>That flight is not in the log. <a href=/flights/>See the rare ones</a>.</p>"
+    }
+}
+
+/// Same bands as the live radar.
+fn band(alt: i32) -> u32 {
+    if alt >= 40_000 { 3 } else if alt >= 25_000 { 2 } else if alt >= 10_000 { 1 } else { 0 }
+}
+
+fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+
+/// One path per stretch of altitude, sharing end points so the line stays whole.
+fn paths(points: [spotter.track.Point], at: [(f64, f64)]) -> str {
+    let out = ""
+    let current: Option<u32> = .None
+    for i in 1..std.num.max(points.len(), 1) {
+        let next = band(points[i].alt)
+        if current != .Some(next) {
+            if current is .Some(_) { out.push("\"/>") }
+            out.push("<path class=a$next d=\"M${fixed(at[i - 1].0, 1)} ${fixed(at[i - 1].1, 1)}")
+            current = .Some(next)
+        }
+        out.push("L${fixed(at[i].0, 1)} ${fixed(at[i].1, 1)}")
+    }
+    if current is .Some(_) { out.push("\"/>") }
+    out
+}
+
+const WIDTH: f64 = 240.0
+const HEIGHT: f64 = 160.0
+const PAD: f64 = 14.0
+const FOOT: f64 = 16.0 // room for the scale bar
+const BARS: [f64; 11] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
+
+/// The trail alone, north up, scaled to fit, with a dot where it was last heard.
+fn signature(points: [spotter.track.Point]) -> str {
+    let flat = spotter.track.flatten(points)
+    if flat.is_empty() { return "" }
+    let (left, right, bottom, top) = spotter.track.bounds(flat)
+    let width = WIDTH - 2.0 * PAD
+    let height = HEIGHT - 2.0 * PAD - FOOT
+    let scale = std.f64.min(width / std.f64.max(right - left, 0.1), height / std.f64.max(top - bottom, 0.1))
+    let at: Vec<(f64, f64)> = []
+    for p in flat {
+        at.push((
+            PAD + width / 2.0 + (p.0 - (left + right) / 2.0) * scale,
+            PAD + height / 2.0 - (p.1 - (top + bottom) / 2.0) * scale,
+        ))
+    }
+    let bar = 0.1
+    for nm in BARS {
+        if nm * scale <= width / 3.0 { bar = nm }
+    }
+    let label = ""
+    std.text.push_f64_trimmed(mut label, bar, 1)
+    let (x, y) = at[at.len() - 1]
+    let last = band(points[points.len() - 1].alt)
+    let base = HEIGHT - 8.0
+    let foot = "M${fixed(PAD, 0)} ${fixed(base, 0)}h${fixed(bar * scale, 1)}"
+    "<svg class=signature viewBox=\"0 0 240 160\" role=img aria-label=\"Ground track\">${paths(points, at)}<circle cx=${fixed(x, 1)} cy=${fixed(y, 1)} r=4 class=a$last /><path class=scale d=\"$foot\"/><text x=${fixed(PAD + bar * scale + 5.0, 1)} y=${fixed(base + 3.5, 1)}>$label nm</text></svg>"
+}
+
+const STEPS: [i32; 6] = [500, 1000, 2000, 5000, 10_000, 20_000]
+
+/// Altitude over time. The labels are HTML so they keep their size when the drawing stretches.
+fn profile(points: [spotter.track.Point], zone: time.TimeZone) -> str {
+    if points.len() == 0 { return "" }
+    let first = points[0]
+    let last = points[points.len() - 1]
+    let peak: i32 = 1000
+    for p in points { peak = std.num.max(peak, p.alt) }
+    let step: i32 = 20_000
+    for i in 0..STEPS.len() {
+        if peak / STEPS[i] < 5 {
+            step = STEPS[i]
+            break
+        }
+    }
+    let top = (peak / step + 1) * step
+    let span = std.num.max(last.t - first.t, 1).to_f64()
+    let out = "<figure class=profile><figcaption>Altitude, ft</figcaption><div>"
+    for i in 0..=top / step {
+        let level = i * step
+        let height = fixed(level.to_f64() * 100.0 / top.to_f64(), 1)
+        out.push("<span style=\"bottom:$height%\">${spotter.rarity.thousands(level.to_u32())}</span>")
+    }
+    let at: Vec<(f64, f64)> = []
+    for p in points {
+        at.push((
+            (p.t - first.t).to_f64() * 1000.0 / span,
+            100.0 - std.num.max(p.alt, 0).to_f64() * 100.0 / top.to_f64(),
+        ))
+    }
+    let start = local(zone, first.t).format("%H:%M")
+    let end = local(zone, last.t).format("%H:%M")
+    out.push("<svg viewBox=\"0 0 1000 100\" preserveAspectRatio=none role=img aria-label=\"Altitude over time\" data-top=$top>${paths(points, at)}</svg></div><p><time>$start</time><output></output><time>$end</time></p></figure>")
+    out
+}
+
+fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}

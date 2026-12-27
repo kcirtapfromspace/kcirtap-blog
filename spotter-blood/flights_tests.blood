@@ -1,0 +1,50 @@
+namespace spotter.flights
+
+pub fn fill_sample() -> spotter.rarity.Stats needs { sql.Db } fails { sql.Error, spotter.airframes.BadList } {
+    create_tables()?
+    spotter.airframes.fill_sample()?
+    let stats = stats()?
+    stats.fleet_total = 600_000 // otherwise four aircraft are the whole world
+    stats
+}
+
+pub fn passing(addr: u32, callsign: str) -> spotter.track.Trail {
+    spotter.track.trail_of(addr, callsign, spotter.track.fly([(0.0, 0.0), (40.0, 10.0)]))
+}
+
+test "a rare flight keeps its trail" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        let .Some(flight) = record(mut stats, passing(0x4CC001, "ICE671"))? else { fail std.NotFound {} }
+        assert kept()?[0].id == flight.id
+        assert parse_trail(trail_json(flight.id)?)?.len() >= 2
+        assert spotter.flights.stats()?.total == 1
+    }
+}
+
+@derive(sql.Row)
+priv struct Stored { addr: u32, callsign: str, reg: str, trail: Option<str> }
+
+test "an opted-out flight is counted but anonymous and unpublished" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        assert record(mut stats, passing(0xA00002, "N2AA"))?.is_some()
+        assert stats.total == 1
+        assert kept()?.is_empty()
+        let row = sql"SELECT addr, callsign, reg, trail FROM flight".query_one<Stored>()?
+        assert row.addr == 0
+        assert row.callsign == ""
+        assert row.reg == ""
+        assert row.trail is .None
+    }
+}
+
+test "a glimpse is not a flight" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = fill_sample()?
+        let trail = passing(0xA00001, "")
+        trail.points.truncate(4)
+        assert record(mut stats, trail)?.is_none()
+        assert stats.total == 0
+    }
+}

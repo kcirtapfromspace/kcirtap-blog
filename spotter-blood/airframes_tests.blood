@@ -1,0 +1,71 @@
+namespace spotter.airframes
+
+const LISTED: str = """
+A00001;N1AA;C172;00;CESSNA 172 Skyhawk;1999;SOME PERSON;
+A00002;N2AA;GLF6;0001;GULFSTREAM G650;2015;SOMEBODY LLC;
+A00003;N3AA;C130;0001;LOCKHEED C-130 Hercules;1980;;
+4CC001;TF-AAA;B752;00;BOEING 757-200;1995;ICELANDAIR;
+"""
+
+const WATCHED: str = """
+$$ICAO,$$Registration,$$Operator,$$Type,$$ICAO Type,#CMPG,$$Tag 1,$$#Tag 2,$$#Tag 3,Category,$$#Link
+A00003,N3AA,Forest Service,C-130,C130,Gov,,,,Governments,
+A00004,N4AA,Fire Co,Air Tractor 802,AT8T,Civ,,,,Aerial Firefighter,
+A00005,N5AA,Famous Person,Global,GLEX,Civ,,,,Joe Cool,
+"""
+
+pub fn fill_sample() needs { sql.Db } fails { sql.Error, BadList } {
+    create_tables()?
+    assert load_airframes(LISTED)? == 4
+    load_notable(WATCHED)?
+    let _ = sql"INSERT INTO airline VALUES ('ICE', 'Icelandair')".exec()?
+}
+
+test "airlines and countries are identified" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        fill_sample()?
+        let found = identify(0x4CC001, "ICE671")?
+        assert found.operator == "Icelandair"
+        assert found.country == "Iceland"
+        assert found.name == "Boeing 757-200"
+    }
+}
+
+test "a registration used as a callsign is not an airline" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        fill_sample()?
+        assert identify(0xA00001, "N1AA")?.operator == ""
+    }
+}
+
+test "opt-outs are private unless the state is flying" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        fill_sample()?
+        assert identify(0xA00002, "")?.opted_out
+        let state = identify(0xA00003, "")?
+        assert !state.opted_out
+        assert state.tag == "Government"
+        assert state.operator == "Forest Service"
+    }
+}
+
+test "celebrity jets get no tag or owner" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        fill_sample()?
+        let found = identify(0xA00005, "")?
+        assert found.tag == ""
+        assert found.operator == ""
+    }
+}
+
+test "US military addresses need no list" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        fill_sample()?
+        assert identify(0xAE1234, "")?.tag == "Military"
+    }
+}
+
+test "a gzipped list is unpacked" {
+    let packed = std.compress.gzip.compress(std.bytes.of_str(LISTED))
+    assert gunzip(packed)? == std.bytes.of_str(LISTED)
+}

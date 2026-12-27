@@ -1,0 +1,53 @@
+namespace spotter.rarity
+
+fn flight(icao_type: str) -> spotter.flights.Flight {
+    spotter.flights.Flight { icao_type: icao_type.clone(), country: "United States" }
+}
+
+fn sample() -> Stats {
+    let fleet: Map<str, u32> = Map.new()
+    fleet.insert("B738", 5000)
+    fleet.insert("C172", 25_000)
+    fleet.insert("WB57", 3)
+    Stats.new(move fleet)
+}
+
+test "on day one worldwide rarity decides" {
+    let stats = sample()
+    assert stats.score(flight("WB57")).0 > stats.score(flight("B738")).0 + 5.0
+}
+
+test "a regular stops being rare" {
+    let stats = sample()
+    for _ in 0..2000 { stats.add(flight("B738")) }
+    stats.add(flight("WB57"))
+    assert stats.score(flight("WB57")).0 > 10.0
+    for _ in 0..200 { stats.add(flight("WB57")) }
+    assert stats.score(flight("WB57")).0 < 5.0
+}
+
+fn circling(stats: Stats, loops: u32) -> f64 {
+    let f = flight("C172")
+    f.shape.loops = loops
+    stats.score(f).0
+}
+
+test "more circles score higher" {
+    let stats = sample()
+    for _ in 0..500 { stats.add(flight("C172")) }
+    assert circling(stats, 20) > circling(stats, 3)
+    assert circling(stats, 3) > circling(stats, 0)
+}
+
+test "thousands are separated" {
+    assert thousands(999) == "999"
+    assert thousands(1000) == "1,000"
+    assert thousands(1_234_567) == "1,234,567"
+}
+
+test "the first flight of a kind counts" {
+    let stats = sample()
+    stats.add(flight("WB57"))
+    stats.add(flight("WB57"))
+    assert stats.score(flight("WB57")).1[0].text == "Rare type: 3 on record worldwide, one of 2 logged here"
+}

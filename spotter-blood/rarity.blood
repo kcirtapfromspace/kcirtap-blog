@@ -1,0 +1,162 @@
+/// How unusual a flight is, in bits: 10 bits is a one-in-a-thousand flight.
+///
+/// Every trait is compared with all the flights this receiver has logged, so "rare" means rare
+/// here, and it fades by itself when something becomes a regular. Each rate starts from a prior
+/// worth `PRIOR` flights, which keeps the first days from calling everything unique.
+namespace spotter.rarity
+
+const PRIOR: f64 = 500.0
+
+pub struct Stats {
+    pub total: u32 = 0
+    priv types: Map<str, u32> = Map.new()
+    priv operators: Map<str, u32> = Map.new()
+    priv countries: Map<str, u32> = Map.new()
+    priv tags: Map<str, u32> = Map.new()
+    priv emergencies: u32 = 0
+    /// Flights by thousands of feet, tens of knots, loops and legs.
+    priv alt: Vec<u32> = []
+    priv gs: Vec<u32> = []
+    priv loops: Vec<u32> = []
+    priv legs: Vec<u32> = []
+    /// Airframes on record worldwide, by type.
+    pub fleet: Map<str, u32> = Map.new()
+    pub fleet_total: u32 = 0
+}
+
+pub struct Reason {
+    pub bits: f64
+    pub text: str
+}
+
+fn count_tail(mut tail: Vec<u32>, value: u32) {
+    let i = std.num.min(value, 200).to_u64()
+    while tail.len() <= i { tail.push(0) }
+    tail[i] += 1
+}
+
+fn at_least(tail: Vec<u32>, value: u32) -> u32 {
+    let sum: u32 = 0
+    for i in std.num.min(value, 200).to_u64()..std.num.max(tail.len(), 200) {
+        if i < tail.len() { sum += tail[i] }
+    }
+    sum
+}
+
+fn count_key(mut counts: Map<str, u32>, key: str) {
+    if !key.is_empty() { let _ = counts.update_or_insert_str(key, { => 1 }, { mut n => n += 1 }) }
+}
+
+fn seen(counts: Map<str, u32>, key: str) -> u32 { counts.lookup_str(key) ?? 0 }
+
+pub fn Stats.new(move fleet: Map<str, u32>) -> Stats {
+    let total: u32 = 0
+    for n in fleet.values_view() { total += n }
+    Stats { fleet_total: total, fleet }
+}
+
+pub fn Stats.types_seen(s: Stats) -> u32 { s.types.len().to_u32() }
+
+pub fn Stats.add(mut s: Stats, flight: spotter.flights.Flight) {
+    s.total += 1
+    count_key(mut s.types, flight.icao_type)
+    count_key(mut s.operators, flight.operator)
+    count_key(mut s.countries, flight.country)
+    count_key(mut s.tags, flight.tag)
+    if flight.emergency != 0 { s.emergencies += 1 }
+    count_tail(mut s.alt, std.num.max(flight.shape.max_alt, 0).to_u32() / 1000)
+    count_tail(mut s.gs, std.num.max(flight.shape.max_gs, 0).to_u32() / 10)
+    count_tail(mut s.loops, flight.shape.loops)
+    count_tail(mut s.legs, flight.shape.legs)
+}
+
+fn Stats.bits(s: Stats, count: u32, prior: f64) -> f64 {
+    // `count` includes the flight itself once it is logged, so it is never below one.
+    let rate = (std.num.max(count, 1).to_f64() + PRIOR * prior) / (s.total.to_f64() + PRIOR)
+    -std.f64.log2(std.f64.min(rate, 1.0))
+}
+
+fn Stats.one_of(s: Stats, count: u32) -> str {
+    if count <= 1 { "the only one logged here" }
+    else if count <= 20 { "one of $count logged here" }
+    else { "about 1 in ${thousands(s.total / count)} flights here" }
+}
+
+/// Reasons, strongest first, and the score they add up to.
+pub fn Stats.score(s: Stats, flight: spotter.flights.Flight) -> (f64, Vec<Reason>) {
+    let reasons: Vec<Reason> = []
+
+    if !flight.icao_type.is_empty() && flight.icao_type != "ZZZZ" {
+        let count = seen(s.types, flight.icao_type)
+        let fleet = seen(s.fleet, flight.icao_type)
+        let prior = std.num.max(fleet, 1).to_f64() / std.num.max(s.fleet_total, 1).to_f64()
+        let known = if fleet >= 1 && fleet <= 200 { "$fleet on record worldwide, " } else { "" }
+        reasons.push(Reason { bits: s.bits(count, prior), text: "Rare type: $known${s.one_of(count)}" })
+    }
+    if !flight.tag.is_empty() {
+        let count = seen(s.tags, flight.tag)
+        reasons.push(Reason { bits: 0.8 * s.bits(count, 0.02), text: "${flight.tag}: ${s.one_of(count)}" })
+    }
+    if !flight.country.is_empty() && flight.country != "United States" {
+        let count = seen(s.countries, flight.country)
+        reasons.push(Reason { bits: 0.7 * s.bits(count, 0.005), text: "${flight.country} registration: ${s.one_of(count)}" })
+    }
+    if !flight.operator.is_empty() {
+        let count = seen(s.operators, flight.operator)
+        reasons.push(Reason { bits: 0.5 * s.bits(count, 0.02), text: "${flight.operator}: ${s.one_of(count)}" })
+    }
+    if flight.emergency != 0 {
+        let meaning = match flight.emergency {
+            0x7500 => "unlawful interference"
+            0x7600 => "radio failure"
+            _ => "general emergency"
+        }
+        let code = std.text.fmt_hex_u64(flight.emergency.to_u64(), 4)
+        reasons.push(Reason { bits: s.bits(s.emergencies, 0.002), text: "Squawked $code, the code for $meaning" })
+    }
+
+    let shape = flight.shape
+    if shape.loops >= 2 {
+        let prior = 0.15 * std.f64.pow(0.75, shape.loops.to_f64())
+        reasons.push(Reason { bits: s.bits(at_least(s.loops, shape.loops), prior), text: "Circled ${shape.loops} times" })
+    }
+    if shape.legs >= 4 {
+        let prior = 0.1 * std.f64.pow(0.7, shape.legs.to_f64())
+        reasons.push(Reason { bits: s.bits(at_least(s.legs, shape.legs), prior), text: "Flew ${shape.legs} back-and-forth passes" })
+    }
+    if shape.max_alt >= 45_000 {
+        let prior = std.f64.exp2((38_000 - shape.max_alt).to_f64() / 1500.0)
+        let count = at_least(s.alt, shape.max_alt.to_u32() / 1000)
+        reasons.push(Reason { bits: 0.8 * s.bits(count, prior), text: "Reached ${thousands(shape.max_alt.to_u32())} ft" })
+    }
+    if shape.max_gs >= 600 {
+        let prior = std.f64.exp2((520 - shape.max_gs).to_f64() / 15.0)
+        let count = at_least(s.gs, shape.max_gs.to_u32() / 10)
+        reasons.push(Reason { bits: 0.6 * s.bits(count, prior), text: "Reached ${shape.max_gs} kt over the ground" })
+    }
+
+    reasons.sort_by { a, b => by_size(b.bits, a.bits) }
+    // Traits overlap (a U-2 is also military and high), so each further one counts half.
+    let score = 0.0
+    let i = reasons.len()
+    while i > 0 {
+        i -= 1
+        score = reasons[i].bits + score / 2.0
+    }
+    reasons.retain { r => r.bits >= 3.0 }
+    if reasons.len() > 3 { reasons.truncate(3) }
+    (score, move reasons)
+}
+
+/// Smaller first. Scores are never NaN.
+pub fn by_size(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+pub fn thousands(n: u32) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

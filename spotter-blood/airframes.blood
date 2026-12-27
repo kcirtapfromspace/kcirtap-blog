@@ -1,0 +1,286 @@
+/// Who an ICAO address belongs to. Three public lists, refreshed weekly into SQLite.
+namespace spotter.airframes
+
+const AIRFRAMES: str = "https://github.com/wiedehopf/tar1090-db/raw/csv/aircraft.csv.gz"
+const NOTABLE: str = "https://raw.githubusercontent.com/sdr-enthusiasts/plane-alert-db/main/plane-alert-db.csv"
+const WEEK: i64 = 7 * 86400
+
+pub struct Airframe {
+    pub reg: str = ""
+    pub icao_type: str = ""
+    pub name: str = ""
+    /// The owner asked not to be tracked in public (FAA LADD or PIA). Counted, never published.
+    pub opted_out: bool = false
+    pub tag: str = ""
+    /// Named only when it is an institution, never a private owner.
+    pub operator: str = ""
+    pub country: str = ""
+}
+
+/// A downloaded list that can't be right.
+@derive(Show)
+pub struct BadList { pub detail: str }
+
+pub fn create_tables() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE IF NOT EXISTS airframe(
+            addr INTEGER PRIMARY KEY, reg TEXT, type TEXT, name TEXT, military INT, private INT);
+        CREATE TABLE IF NOT EXISTS notable(
+            addr INTEGER PRIMARY KEY, reg TEXT, type TEXT, name TEXT, operator TEXT, tag TEXT);
+        CREATE TABLE IF NOT EXISTS airline(code TEXT PRIMARY KEY, name TEXT);
+        CREATE TABLE IF NOT EXISTS refreshed(only INTEGER PRIMARY KEY CHECK (only = 1), at INT);
+        """)?
+}
+
+pub fn stale(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    match sql"SELECT at FROM refreshed".scalar_opt<i64>()? {
+        .Some(at) => now - at > WEEK
+        .None => true
+    }
+}
+
+fn download(url: str) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    let req = http.ClientRequest.get(url)
+        .with_max_response_bytes(64 << 20)
+        .with_timeout(http.ClientTimeout { total_ms: 180_000 })
+    http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?.body
+}
+
+/// All or nothing: a failed download leaves last week's lists in place. Returns how many
+/// airframes and airlines there are now.
+pub fn refresh(airlines_url: str, now: i64) -> (u64, u64)
+    needs { sql.Db, http.Client }
+    fails { sql.Error, http.ClientError, BadList }
+{
+    let airframes = gunzip(download(AIRFRAMES)?)?
+    let notable = download(NOTABLE)?
+    let body = download(airlines_url)?
+    let airlines = std.json.decode_bytes<Map<str, Vec<str>>>(body) catch {
+        bad => fail BadList { detail: "airlines: $bad" }
+    }
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } { replace_lists(airframes, notable, airlines, now)? }
+    }?
+}
+
+fn replace_lists(airframes: [u8], notable: [u8], airlines: Map<str, Vec<str>>, now: i64) -> (u64, u64)
+    needs { sql.Db }
+    fails { sql.Error, BadList }
+{
+    let _ = sql"DELETE FROM airframe".exec()?
+    let _ = sql"DELETE FROM notable".exec()?
+    let _ = sql"DELETE FROM airline".exec()?
+    let count = load_airframes(airframes)?
+    // Guards against an empty or moved file replacing a good list.
+    if count <= 100_000 { fail BadList { detail: "only $count airframes" } }
+    load_notable(notable)?
+    for code in airlines.keys_view() {
+        let name = (airlines.lookup_str(code) ?? []).get_cloned(0)
+        let _ = sql"INSERT INTO airline VALUES ($code, $name)".exec()?
+    }
+    let _ = sql"INSERT OR REPLACE INTO refreshed VALUES (1, $now)".exec()?
+    (count, airlines.len())
+}
+
+fn gunzip(data: [u8]) -> Vec<u8> fails { BadList } {
+    let out: Vec<u8> = []
+    let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: 256 << 20 })
+    try {
+        let at: u64 = 0
+        while at < data.len() {
+            let (used, _) = decoder.push_bounded(data[at..], 1 << 20, mut out)?
+            at += used
+        }
+        let _ = decoder.finish(mut out)?
+    } catch {
+        bad => fail BadList { detail: "gzip: $bad" }
+    }
+    out
+}
+
+/// `icao;registration;type;flags;description;year;owner;`. The owner column is not stored.
+fn load_airframes(data: [u8]) -> u64 needs { sql.Db } fails { sql.Error } {
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let start = at
+        let end = std.bytes.next_line(data, mut at)
+        let line = std.text.from_utf8_lossy(data[start..end])
+        let fields = std.text.split_views(line, ";")
+        if fields.len() < 5 { continue }
+        let .Some(addr) = parse_addr(fields[0]) else { continue }
+        let flags = fields[3]
+        let military = flag(flags, 0)
+        let opted_out = flag(flags, 2) || flag(flags, 3)
+        let reg = fields[1].to_owned()
+        let icao_type = fields[2].to_owned()
+        let name = fields[4].to_owned()
+        let _ = sql"INSERT OR REPLACE INTO airframe VALUES ($addr, $reg, $icao_type, $name, $military, $opted_out)".exec()?
+        count += 1
+    }
+    count
+}
+
+fn flag(flags: str, i: u64) -> bool { i < flags.len() && flags.byte(i) == '1' }
+
+fn parse_addr(hex: str) -> Option<u32> {
+    if hex.is_empty() || hex.len() > 6 { return .None }
+    let n = std.num.parse_i64_radix(hex, 16) ?? -1
+    if n < 0 { .None } else { .Some(n.to_u32()) }
+}
+
+/// Plain labels for the institutional part of plane-alert-db's joke categories. The rest are
+/// mostly private jets, sorted by who is thought to own them, and are ignored.
+fn tag(group: str, category: str) -> Option<str> {
+    if category == "Oxcart" { return .None }
+    if category == "Historic" { return .Some("Historic aircraft") }
+    match group {
+        "Mil" => return .Some("Military")
+        "Pol" => return .Some("Police")
+        "Gov" => return .Some("Government")
+        _ => {}
+    }
+    match category {
+        "Aerial Firefighter" => .Some("Firefighting")
+        "Flying Doctors" => .Some("Air ambulance")
+        "Ptolemy would be proud" => .Some("Aerial survey")
+        "Dogs with Jobs" => .Some("Special mission")
+        "Hired Gun" => .Some("Military contractor")
+        "Big Hello" => .Some("Heavy-lift helicopter")
+        "Gas Bags" => .Some("Airship")
+        "UAV" => .Some("Uncrewed aircraft")
+        "Aerobatic Teams" => .Some("Display team")
+        "Radiohead" | "Distinctive" | "You came here in that thing?" => .Some("Oddity")
+        _ => .None
+    }
+}
+
+fn load_notable(data: [u8]) needs { sql.Db } fails { sql.Error, BadList } {
+    let opts = csv.Options.rfc4180()
+    let cur = csv.Cursor.new(csv.bom_len(data), 1)
+    let rec = csv.OwnedRecord.new()
+    while true {
+        let row = cur.next_record(data, opts, mut rec) catch {
+            bad => fail BadList { detail: "plane-alert-db: $bad" }
+        }
+        if row is .None { break }
+        // The header's first field is not an address, so it is skipped like any other bad row.
+        let .Some(addr) = parse_addr(text(rec, 0)) else { continue }
+        let .Some(label) = tag(text(rec, 5), text(rec, 9)) else { continue }
+        let operator = text(rec, 2)
+        if operator.contains("Private") || operator.contains("Unknown") { operator = "" }
+        let _ = sql"INSERT OR REPLACE INTO notable VALUES ($addr, ${text(rec, 1)}, ${text(rec, 4)}, ${text(rec, 3)}, $operator, $label)".exec()?
+    }
+}
+
+fn text(rec: csv.OwnedRecord, i: u64) -> str {
+    if i < rec.len() { std.text.from_utf8_lossy(rec.field(i)).trim() } else { "" }
+}
+
+@derive(sql.Row)
+priv struct Listed {
+    reg: str
+    @sql.Row(column: "type") icao_type: str
+    name: str
+    military: bool
+    @sql.Row(column: "private") opted_out: bool
+}
+
+@derive(sql.Row)
+priv struct Notable {
+    reg: str
+    @sql.Row(column: "type") icao_type: str
+    name: str
+    operator: str
+    tag: str
+}
+
+pub fn identify(addr: u32, callsign: str) -> Airframe needs { sql.Db } fails { sql.Error } {
+    let found = Airframe {}
+    if sql"SELECT reg, type, name, military, private FROM airframe WHERE addr = $addr".query_opt<Listed>()? is .Some(row) {
+        found.reg = row.reg.clone()
+        found.icao_type = row.icao_type.clone()
+        found.name = tidy(row.name)
+        found.opted_out = row.opted_out
+        if row.military { found.tag = "Military" }
+    }
+    if addr >= 0xADF7C8 && addr <= 0xAFFFFF {
+        found.tag = "Military" // the block the US gives its armed forces
+    }
+    if sql"SELECT reg, type, name, operator, tag FROM notable WHERE addr = $addr".query_opt<Notable>()? is .Some(row) {
+        if found.reg.is_empty() { found.reg = row.reg.clone() }
+        if found.icao_type.is_empty() { found.icao_type = row.icao_type.clone() }
+        if found.name.is_empty() { found.name = row.name.clone() }
+        found.operator = row.operator.clone()
+        found.tag = row.tag.clone()
+    }
+    // State aircraft are public business. The opt-out exists for private owners.
+    if found.tag == "Military" || found.tag == "Government" || found.tag == "Police" { found.opted_out = false }
+
+    if found.operator.is_empty() && is_airline_callsign(callsign) {
+        let code: str = callsign[0..3].clone()
+        found.operator = sql"SELECT name FROM airline WHERE code = $code".scalar_opt<str>()? ?? ""
+    }
+    found.country = country(addr)
+    found
+}
+
+/// Three letters and a number. Registrations like N123AB don't match.
+fn is_airline_callsign(callsign: str) -> bool {
+    if callsign.len() < 4 { return false }
+    for i in 0..3 {
+        if !std.text.is_ascii_upper(callsign.byte(i)) { return false }
+    }
+    callsign.byte(3) >= '0' && callsign.byte(3) <= '9'
+}
+
+@derive(sql.Row)
+priv struct TypeCount {
+    @sql.Row(column: "type") icao_type: str
+    n: u32
+}
+
+/// Airframes on record for each type.
+pub fn fleet() -> Map<str, u32> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, u32> = Map.new()
+    for row in sql"SELECT type, count(*) AS n FROM airframe WHERE type != '' GROUP BY type".query_as<TypeCount>()? {
+        out.insert(row.icao_type.clone(), row.n)
+    }
+    out
+}
+
+fn country(addr: u32) -> str {
+    for line in std.text.split_views(COUNTRIES, "\n") {
+        let fields = std.text.split_views(line, "\t")
+        if fields.len() < 3 { continue }
+        let .Some(first) = parse_addr(fields[0]) else { continue }
+        let .Some(last) = parse_addr(fields[1]) else { continue }
+        if addr >= first && addr <= last { return fields[2].to_owned() }
+    }
+    ""
+}
+
+/// The list shouts its manufacturers: "BOEING 737-800", "DASSAULT Falcon 900".
+fn tidy(name: str) -> str {
+    let words: Vec<str> = []
+    for word in std.text.split_whitespace(name) {
+        let tidied = word.clone()
+        if word == "MCDONNELL" {
+            tidied = "McDonnell"
+        } else if is_shouted(word) {
+            tidied = word[0..1].clone()
+            let rest = word[1..].clone()
+            tidied.push(std.text.ascii_lower_str(rest))
+        }
+        words.push(move tidied)
+    }
+    std.text.join(words, " ")
+}
+
+fn is_shouted(word: str) -> bool {
+    if word.len() <= 3 { return false }
+    for b in std.bytes.of_str(word) {
+        if !std.text.is_ascii_upper(b) { return false }
+    }
+    true
+}

@@ -1,0 +1,145 @@
+/// The flight log: one row per flight for the statistics, plus the trail when it might be shown.
+namespace spotter.flights
+
+/// Flights scoring below this never reach the page, so their trails are not kept.
+pub const KEEP_BITS: f64 = 9.0
+/// Older flights stop counting towards what is normal, unless they are on the page.
+const REMEMBER: i64 = 400 * 86400
+
+pub struct Flight {
+    pub id: i64 = 0
+    pub addr: u32 = 0
+    pub started: i64 = 0
+    pub ended: i64 = 0
+    pub callsign: str = ""
+    pub reg: str = ""
+    pub icao_type: str = ""
+    pub name: str = ""
+    pub operator: str = ""
+    pub country: str = ""
+    pub tag: str = ""
+    pub emergency: u32 = 0
+    pub shape: spotter.track.Shape = spotter.track.Shape {}
+}
+
+pub fn create_tables() needs { sql.Db } fails { sql.Error } {
+    spotter.airframes.create_tables()?
+    sql.exec_script("""
+        CREATE TABLE IF NOT EXISTS flight(
+            id INTEGER PRIMARY KEY, addr INT, started INT, ended INT, callsign TEXT, reg TEXT,
+            type TEXT, name TEXT, operator TEXT, country TEXT, tag TEXT, emergency INT,
+            max_alt INT, max_gs INT, loops INT, legs INT, trail TEXT);
+        CREATE INDEX IF NOT EXISTS flight_ended ON flight(ended);
+        CREATE INDEX IF NOT EXISTS flight_kept ON flight(ended) WHERE trail IS NOT NULL;
+        """)?
+}
+
+@derive(sql.Row)
+priv struct FlightRow {
+    id: i64
+    addr: u32
+    started: i64
+    ended: i64
+    callsign: str
+    reg: str
+    @sql.Row(column: "type") icao_type: str
+    name: str
+    operator: str
+    country: str
+    tag: str
+    emergency: u32
+    max_alt: i32
+    max_gs: i32
+    loops: u32
+    legs: u32
+}
+
+fn FlightRow.flight(move r: FlightRow) -> Flight {
+    let FlightRow { id, addr, started, ended, callsign, reg, icao_type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs } = move r
+    let shape = spotter.track.Shape { max_alt, max_gs, loops, legs }
+    Flight { id, addr, started, ended, callsign, reg, icao_type, name, operator, country, tag, emergency, shape }
+}
+
+fn select(rest: sql.Query) -> Vec<Flight> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, addr, started, ended, callsign, reg, type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs FROM flight $rest".query_as<FlightRow>()?
+    let out: Vec<Flight> = Vec.with_capacity(rows.len())
+    for row in move rows { out.push(FlightRow.flight(move row)) }
+    out
+}
+
+pub fn stats() -> spotter.rarity.Stats needs { sql.Db } fails { sql.Error } {
+    let stats = spotter.rarity.Stats.new(spotter.airframes.fleet()?)
+    for flight in select(sql"")? { stats.add(flight) }
+    stats
+}
+
+/// Logs a finished flight. Returns it unless there was too little to go on.
+pub fn record(mut stats: spotter.rarity.Stats, trail: spotter.track.Trail) -> Option<Flight>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let n = trail.points.len()
+    if n < 5 { return .None }
+    let started = trail.points[0].t
+    let ended = trail.points[n - 1].t
+    if ended - started < 60 { return .None }
+    let spotter.airframes.Airframe { reg, icao_type, name, opted_out, tag, operator, country } =
+        spotter.airframes.identify(trail.addr, trail.callsign)?
+    let f = Flight {
+        addr: trail.addr, started, ended, callsign: trail.callsign.clone(), reg, icao_type, name,
+        operator, country, tag, emergency: trail.emergency, shape: spotter.track.shape(trail.points)
+    }
+    if opted_out {
+        // Enough to know what is normal here, and nothing that says who it was.
+        f.addr = 0
+        f.callsign = ""
+        f.reg = ""
+    }
+    stats.add(f)
+    let keep = !opted_out && n >= 20 && stats.score(f).0 >= KEEP_BITS
+    let text: Option<str> = if keep { .Some(write_trail(spotter.track.simplify(trail.points))) } else { .None }
+    f.id = sql"INSERT INTO flight(addr, started, ended, callsign, reg, type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs, trail) VALUES (${f.addr}, ${f.started}, ${f.ended}, ${f.callsign}, ${f.reg}, ${f.icao_type}, ${f.name}, ${f.operator}, ${f.country}, ${f.tag}, ${f.emergency}, ${f.shape.max_alt}, ${f.shape.max_gs}, ${f.shape.loops}, ${f.shape.legs}, $text) RETURNING id".returning_one<NewId>()?.id
+    .Some(f)
+}
+
+@derive(sql.Row, Copy)
+priv struct NewId { id: i64 }
+
+pub fn forget_old(now: i64) needs { sql.Db } fails { sql.Error } {
+    let before = now - REMEMBER
+    let _ = sql"DELETE FROM flight WHERE ended < $before AND trail IS NULL".exec()?
+}
+
+/// Flights with a trail, newest first.
+pub fn kept() -> Vec<Flight> needs { sql.Db } fails { sql.Error } {
+    select(sql"WHERE trail IS NOT NULL ORDER BY ended DESC")?
+}
+
+pub fn find(id: i64) -> Option<Flight> needs { sql.Db } fails { sql.Error } {
+    let found = select(sql"WHERE id = $id AND trail IS NOT NULL")?
+    if found.is_empty() { .None } else { .Some(found.pop() ?? Flight {}) }
+}
+
+/// `[[seconds, lat, lon, feet, knots], ...]`, also what the page's map reads.
+fn write_trail(points: [spotter.track.Point]) -> str {
+    let out = "["
+    for i in 0..points.len() {
+        let p = points[i]
+        if i > 0 { out.push(",") }
+        out.push("[${p.t},${std.text.fmt_f64_fixed_ties_even(p.lat, 4)},${std.text.fmt_f64_fixed_ties_even(p.lon, 4)},${p.alt},${p.gs}]")
+    }
+    out.push("]")
+    out
+}
+
+pub fn trail_json(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT trail FROM flight WHERE id = $id".scalar<str>()?
+}
+
+pub fn parse_trail(json: str) -> Vec<spotter.track.Point> fails { std.json.Bad } {
+    let out: Vec<spotter.track.Point> = []
+    for row in std.json.decode<Vec<Vec<f64>>>(json)? {
+        out.push(spotter.track.Point { t: row[0].to_i64(), lat: row[1], lon: row[2], alt: row[3].to_i32(), gs: row[4].to_u32() })
+    }
+    out
+}

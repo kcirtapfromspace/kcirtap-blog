@@ -1,5 +1,5 @@
 # Rare flights: logs every flight the ADS-B receiver hears and writes kcirtap.io/flights/.
-# Source in spotter/. CI sets the image tag from the content of that folder.
+# Source in spotter-blood/. CI sets the image tag from the content of that folder.
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
