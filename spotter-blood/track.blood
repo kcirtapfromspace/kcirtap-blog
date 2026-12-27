@@ -1,0 +1,283 @@
+/// Turns five-second snapshots into finished flights, and measures the shape of each trail.
+namespace spotter.track
+
+/// An aircraft not heard for this long has left. If it returns, that is a new flight.
+const GAP: i64 = 600
+/// Faster than anything that flies here, so a bigger jump is a bad position.
+const MAX_KT: f64 = 1500.0
+/// Snapshots in a row (about 30 s) before an emergency squawk counts.
+const EMERGENCY_POLLS: u32 = 6
+const DEGREE: f64 = 0.017453292519943295
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub t: i64
+    pub lat: f64
+    pub lon: f64
+    pub alt: i32
+    pub gs: u32
+}
+
+pub struct Trail {
+    pub addr: u32
+    pub callsign: str = ""
+    pub points: Vec<Point> = []
+    pub emergency: u32 = 0
+    priv emergency_run: u32 = 0
+    priv rejected: u32 = 0
+}
+
+pub struct Tracker {
+    priv live: Map<u32, Trail>
+}
+
+pub fn Tracker.new() -> Tracker { Tracker { live: Map.new() } }
+
+/// Adds a snapshot and returns the flights that ended before it.
+pub fn Tracker.ingest(mut tracker: Tracker, update: spotter.feed.Update) -> Vec<Trail> {
+    let now = update.now
+    let gone: Vec<u32> = []
+    tracker.live.for_each { addr, trail =>
+        let n = trail.points.len()
+        if n == 0 || now - trail.points[n - 1].t > GAP { gone.push(addr) }
+    }
+    let ended: Vec<Trail> = []
+    for addr in gone {
+        if tracker.live.remove(addr) is .Some(trail) { ended.push(move trail) }
+    }
+    for a in update.aircraft {
+        let has_position = a.lat != 0.0 || a.lon != 0.0
+        if a.addr_type > 2 || a.air_ground == 1 || !has_position || a.seen_pos > 15 { continue }
+        let i = tracker.live.ensure(a.addr, Trail { addr: a.addr })
+        tracker.live.with_value_mut(i, { mut trail => trail.add(a, now - a.seen_pos.to_i64()) })
+    }
+    ended
+}
+
+/// Everything still in the air, for shutdown and for the end of a replay.
+pub fn Tracker.drain(mut tracker: Tracker) -> Vec<Trail> {
+    let out: Vec<Trail> = []
+    for entry in move std.mem.replace(mut tracker.live, Map.new()).into_entries() {
+        let (_, trail) = move entry
+        out.push(move trail)
+    }
+    out
+}
+
+/// The callsign comes off the air and ends up in HTML, so keep only what it can hold.
+fn clean_callsign(raw: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(raw) {
+        let up = std.text.ascii_upper(b)
+        if std.text.is_ascii_upper(up) || (up >= '0' && up <= '9') { out.push_byte(up) }
+        if out.len() == 8 { break }
+    }
+    out
+}
+
+fn Trail.add(mut trail: Trail, a: spotter.feed.Aircraft, t: i64) {
+    let callsign = clean_callsign(a.flight)
+    if !callsign.is_empty() { trail.callsign = callsign }
+
+    let alarm = a.squawk == 0x7500 || a.squawk == 0x7600 || a.squawk == 0x7700
+    trail.emergency_run = if alarm { trail.emergency_run + 1 } else { 0 }
+    if trail.emergency_run >= EMERGENCY_POLLS { trail.emergency = a.squawk }
+
+    let point = Point { t, lat: a.lat, lon: a.lon, alt: a.alt_baro, gs: a.gs }
+    if !trail.points.is_empty() {
+        let last = trail.points[trail.points.len() - 1]
+        // The feed omits unknown values, which decode as zero.
+        if point.alt == 0 { point.alt = last.alt }
+        if t <= last.t || (point.lat == last.lat && point.lon == last.lon) { return }
+        let knots = distance_nm(last.lat, last.lon, point.lat, point.lon) * 3600.0 / (t - last.t).to_f64()
+        if knots > MAX_KT {
+            trail.rejected += 1
+            if trail.rejected < 3 { return }
+            // Three in a row agree with each other: the trail so far was the bad part.
+            trail.points.clear()
+        }
+    }
+    trail.rejected = 0
+    trail.points.push(point)
+}
+
+pub fn distance_nm(lat_a: f64, lon_a: f64, lat_b: f64, lon_b: f64) -> f64 {
+    let lat1 = lat_a * DEGREE
+    let lat2 = lat_b * DEGREE
+    let s = std.f64.sin((lat2 - lat1) / 2.0)
+    let e = std.f64.sin((lon_b - lon_a) * DEGREE / 2.0)
+    let h = s * s + std.f64.cos(lat1) * std.f64.cos(lat2) * e * e
+    2.0 * 3440.065 * std.f64.asin(std.f64.sqrt(h))
+}
+
+/// Nautical miles east and north of the trail's first point. Flat is fine at this range.
+pub fn flatten(points: [Point]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if points.len() == 0 { return out }
+    let first = points[0]
+    let sum = 0.0
+    for p in points { sum += p.lat }
+    let shrink = std.f64.cos(sum / points.len().to_f64() * DEGREE)
+    for p in points { out.push(((p.lon - first.lon) * 60.0 * shrink, (p.lat - first.lat) * 60.0)) }
+    out
+}
+
+/// Highest value that at least three points reached, so one bad reading cannot set a record.
+fn sustained_max(move values: Vec<i32>) -> i32 {
+    if values.is_empty() { return 0 }
+    values.sort_by { a, b => b.cmp(a) }
+    values[std.num.min(2, values.len() - 1)]
+}
+
+@derive(Copy, Eq, Show)
+pub struct Shape {
+    pub max_alt: i32 = 0
+    pub max_gs: i32 = 0
+    /// Full circles in one direction.
+    pub loops: u32 = 0
+    /// Straight passes, each flown back along the last one.
+    pub legs: u32 = 0
+}
+
+/// Turn from one heading to another, -180 to 180 degrees.
+fn turn(from_deg: f64, to_deg: f64) -> f64 {
+    std.f64.rem_euclid(to_deg - from_deg + 540.0, 360.0) - 180.0
+}
+
+pub fn shape(points: [Point]) -> Shape {
+    let flat = flatten(points)
+    // Headings between points at least 0.15 nm apart. Closer than that, position noise and
+    // hovering look like turns.
+    let headings: Vec<(f64, f64)> = []
+    let anchor: u64 = 0
+    for i in 1..std.num.max(flat.len(), 1) {
+        let dx = flat[i].0 - flat[anchor].0
+        let dy = flat[i].1 - flat[anchor].1
+        let length = std.f64.hypot(dx, dy)
+        if length >= 0.15 {
+            headings.push((std.f64.atan2(dx, dy) / DEGREE, length))
+            anchor = i
+        }
+    }
+
+    // Net turning: circles add up, while S-turns and wandering cancel out.
+    let heading = 0.0
+    let low = 0.0
+    let high = 0.0
+    for i in 1..std.num.max(headings.len(), 1) {
+        heading += turn(headings[i - 1].0, headings[i].0)
+        low = std.f64.min(low, heading)
+        high = std.f64.max(high, heading)
+    }
+
+    // Straight runs of 2.5 nm or more, then the longest chain where each one reverses the last.
+    let runs: Vec<f64> = []
+    let start: u64 = 0
+    let length = 0.0
+    for i in 0..=headings.len() {
+        if i < headings.len() && std.f64.abs(turn(headings[start].0, headings[i].0)) <= 15.0 {
+            length += headings[i].1
+            continue
+        }
+        if length >= 2.5 { runs.push(headings[start + (i - start) / 2].0) }
+        if i < headings.len() {
+            start = i
+            length = headings[i].1
+        }
+    }
+    let legs: u32 = 0
+    let chain: u32 = 1
+    for i in 1..std.num.max(runs.len(), 1) {
+        chain = if std.f64.abs(turn(runs[i - 1], runs[i])) >= 160.0 { chain + 1 } else { 1 }
+        legs = std.num.max(legs, chain)
+    }
+
+    let alts: Vec<i32> = []
+    let speeds: Vec<i32> = []
+    for p in points {
+        alts.push(p.alt)
+        speeds.push(p.gs.to_i32())
+    }
+    Shape {
+        max_alt: sustained_max(move alts)
+        max_gs: sustained_max(move speeds)
+        loops: ((high - low) / 360.0).to_u32()
+        legs
+    }
+}
+
+/// Drops points that don't change the drawing (Douglas-Peucker over position and altitude).
+pub fn simplify(points: [Point]) -> Vec<Point> {
+    if points.len() < 3 { return points.to_vec() }
+    let flat = flatten(points)
+    let (left, right, bottom, top) = bounds(flat)
+    let tolerance = std.f64.max(std.f64.max(right - left, top - bottom) / 500.0, 0.01)
+    // 250 ft of altitude counts as much as one tolerance of distance.
+    let space: Vec<Vec3> = []
+    for i in 0..points.len() {
+        space.push(Vec3 { x: flat[i].0, y: flat[i].1, z: points[i].alt.to_f64() / 250.0 * tolerance })
+    }
+    let keep: Vec<bool> = Vec.filled(points.len(), false)
+    keep[0] = true
+    keep[points.len() - 1] = true
+    let spans: Vec<(u64, u64)> = [(0, points.len() - 1)]
+    while !spans.is_empty() {
+        let (a, b) = spans[spans.len() - 1]
+        spans.truncate(spans.len() - 1)
+        let far: u64 = 0
+        let distance = -1.0
+        for i in a + 1..b {
+            let d = off_line(space[i], space[a], space[b])
+            if d >= distance {
+                far = i
+                distance = d
+            }
+        }
+        if distance > tolerance {
+            keep[far] = true
+            spans.push((a, far))
+            spans.push((far, b))
+        }
+    }
+    let out: Vec<Point> = []
+    for i in 0..points.len() {
+        if keep[i] { out.push(points[i]) }
+    }
+    out
+}
+
+/// Smallest and largest x, then y.
+pub fn bounds(flat: [(f64, f64)]) -> (f64, f64, f64, f64) {
+    if flat.len() == 0 { return (0.0, 0.0, 0.0, 0.0) }
+    let left = flat[0].0
+    let right = left
+    let bottom = flat[0].1
+    let top = bottom
+    for p in flat {
+        left = std.f64.min(left, p.0)
+        right = std.f64.max(right, p.0)
+        bottom = std.f64.min(bottom, p.1)
+        top = std.f64.max(top, p.1)
+    }
+    (left, right, bottom, top)
+}
+
+@derive(Copy)
+priv struct Vec3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn off_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let ab = b.minus(a)
+    let ap = p.minus(a)
+    let squared = ab.dot(ab)
+    let t = if squared == 0.0 { 0.0 } else { std.f64.clamp(ap.dot(ab) / squared, 0.0, 1.0) }
+    let gap = ap.minus(Vec3 { x: ab.x * t, y: ab.y * t, z: ab.z * t })
+    std.f64.sqrt(gap.dot(gap))
+}

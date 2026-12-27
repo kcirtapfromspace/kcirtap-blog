@@ -1,0 +1,294 @@
+/// Logs every flight the ADS-B receiver hears and writes the blog's /flights/ section.
+namespace spotter
+
+const POLL_NS: u64 = 5_000_000_000
+/// Seconds a rendered index and the blog's shell are reused.
+const CACHE: i64 = 30
+
+/// What the collector and the web server share.
+pub struct State {
+    stats: spotter.rarity.Stats
+    /// When the receiver last sent something new, and when the collector last went round.
+    heard: i64
+    beat: i64
+    /// The blog's own page, so header, styles and menu always match the site. An old copy is
+    /// better than none while the blog restarts.
+    shell: str = ""
+    index: Option<spotter.page.Page> = .None
+    index_at: i64 = 0
+}
+
+pub struct Settings {
+    feed_url: str
+    airlines_url: str
+    shell_url: str
+}
+
+fn setting(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? fallback.clone() }
+
+fn Settings.read() -> Settings needs { std.sys.Env } {
+    let readsb = "http://readsb.adsb-tracker.svc.cluster.local:8080"
+    Settings {
+        feed_url: setting("FEED_URL", "$readsb/data/aircraft.pb")
+        airlines_url: setting("AIRLINES_URL", "$readsb/db/operators.json")
+        shell_url: setting("SHELL_URL", "http://kcirtap-site.kcirtap.svc.cluster.local/flights/index.html")
+    }
+}
+
+fn clock() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error, time.TzError, proto.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let database = "${setting("DATA_DIR", "/data")}/spotter.db"
+        let port = std.num.parse_u16(setting("PORT", "8080")) ?? 8080
+        let zone = time.load_system("America/Denver")?
+        // The receiver and the blog are inside the cluster: plain HTTP, private addresses.
+        let fetching = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        provide {
+            std.tasks.PoolTasks
+            http.DnsLookup
+            http.ClientFetch(fetching)
+            sql.sqlite.Open(database, readers: 1, busy_ms: 30_000)
+        } {
+            spotter.flights.create_tables()?
+            if args.len() == 2 && args[0] == "replay" {
+                replay(args[1])?
+                return 0
+            }
+            let settings = Settings.read()
+            let state = std.sync.Mutex.new(State { stats: spotter.flights.stats()?, heard: clock(), beat: clock() })
+            defer drop_state(move state)
+            let stop = std.sync.WaitFlag.new()
+            defer std.sync.WaitFlag.close(move stop)
+            let listener = http.listen_on(http.ANY_ADDR, port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { signals.close() ?? () }
+            std.sys.Stdio.eprintln("listening on port $port")
+            let served: Option<()> = provide { Site(state, zone) } {
+                scope {
+                    let collector = fork { collect(state, zone, stop, settings) }
+                    let served: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
+                    stop.notify_all()
+                    std.tasks.Task.join_ok(move collector)
+                    served
+                }
+            }
+            if served is .Some(_) { 0 } else { 1 }
+        }
+    }
+}
+
+fn drop_state(move state: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move state) }
+
+/// Polls the receiver until told to stop. If the database fails it gives up, and `/healthz` turns
+/// bad so that Kubernetes starts afresh.
+fn collect(state: std.sync.Mutex<State>, zone: time.TimeZone, stop: std.sync.WaitFlag, settings: Settings)
+    needs { sql.Db, http.Client, std.sys.Clock, std.sys.Stdio }
+{
+    try { poll(state, zone, stop, settings)? } catch {
+        e => std.sys.Stdio.eprintln("collector stopped: $e")
+    }
+}
+
+fn fetch(url: str) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    let limits = http.ClientTimeout { total_ms: 4000 }
+    http.Client.execute(http.ClientRequest.get(url).with_timeout(limits))?.filter_status_ok()?.body
+}
+
+fn poll(state: std.sync.Mutex<State>, zone: time.TimeZone, stop: std.sync.WaitFlag, settings: Settings)
+    needs { sql.Db, http.Client, std.sys.Clock, std.sys.Stdio }
+    fails { sql.Error }
+{
+    let tracker = spotter.track.Tracker.new()
+    let last: i64 = 0
+    let next_chores: i64 = 0
+    let next_shell: i64 = 0
+    let failing = false
+    while !stop.is_set() {
+        let started = std.sys.Clock.now()
+        let now = clock()
+        state.with { mut s => s.beat = now }
+        if now >= next_shell {
+            next_shell = now + CACHE
+            let shell = std.text.from_utf8_lossy(fetch(settings.shell_url) ?? [])
+            if !shell.is_empty() { state.with { mut s => s.shell = shell.clone() } }
+        }
+        if now >= next_chores {
+            next_chores = now + 3600
+            spotter.flights.forget_old(now)?
+            state.with({ mut s => spotter.page.thin(s.stats, zone, now)? })
+            if spotter.airframes.stale(now)? {
+                refresh_lists(settings.airlines_url)?
+                let fresh = spotter.flights.stats()?
+                state.with { mut s => s.stats = move fresh }
+            }
+        }
+        // Without the lists nothing can be identified, and flights are identified only once.
+        if state.with({ mut s => s.stats.fleet_total }) == 0 {
+            next_chores = now + 60
+        } else {
+            let update = hear(settings.feed_url)
+            if update is .Ok(heard) {
+                if failing { std.sys.Stdio.eprintln("receiver is back") }
+                failing = false
+                if heard.now > last {
+                    last = heard.now
+                    state.with { mut s => s.heard = last }
+                    for trail in tracker.ingest(heard) {
+                        let _ = state.with({ mut s => spotter.flights.record(mut s.stats, trail)? })
+                    }
+                }
+            }
+            if update is .Err(why) {
+                if !failing { std.sys.Stdio.eprintln("receiver unavailable: $why") }
+                failing = true
+            }
+        }
+        let spent = std.sys.Clock.now() - started
+        if spent < POLL_NS { let _ = stop.wait_timeout(POLL_NS - spent) }
+    }
+    for trail in tracker.drain() {
+        let _ = state.with({ mut s => spotter.flights.record(mut s.stats, trail)? })
+    }
+}
+
+fn hear(url: str) -> Result<spotter.feed.Update, str> needs { http.Client } {
+    let data = fetch(url) catch { e => return .Err("$e") }
+    let update = spotter.feed.decode(data) catch { e => return .Err("$e") }
+    .Ok(update)
+}
+
+/// A failed download is not fatal: last week's lists stay, and it is tried again in an hour.
+fn refresh_lists(airlines_url: str)
+    needs { sql.Db, http.Client, std.sys.Clock, std.sys.Stdio }
+    fails { sql.Error }
+{
+    let result: Result<(u64, u64), str> = try { .Ok(spotter.airframes.refresh(airlines_url, clock())?) } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => .Err("download failed")
+        spotter.airframes.BadList { detail } => .Err(detail.clone())
+        _ => ?
+    }
+    match result {
+        .Ok(counts) => std.sys.Stdio.eprintln("airframe lists refreshed: ${counts.0} airframes, ${counts.1} airlines")
+        .Err(why) => std.sys.Stdio.eprintln("airframe lists not refreshed: $why")
+    }
+}
+
+layer Site(state: view std.sync.Mutex<State>, zone: view time.TimeZone): http.App
+    needs { sql.Db, std.sys.Clock, std.sys.Stdio }
+{
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/flights/", 0)?
+        b.add(.Get, "/flights/{id}/", 1)?
+        b.add(.Get, "/flights/{id}", 2)?
+        b.add(.Get, "/healthz", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let raw = req.param(0) ?? ""
+        let id = std.num.parse_i64(raw) ?? 0
+        let answer = match req.route_id() {
+            0 => try render(state, zone, .None)
+            1 => try render(state, zone, .Some(id))
+            2 => return if id > 0 { http.Response.empty(308).with_header("Location", "/flights/$id/") } else { http.Response.status(404) }
+            _ => return health(clock() - state.with({ mut s => s.beat }))
+        }
+        match answer {
+            .Ok(page) => page
+            // nginx turns this into the blog's own "log is offline" page.
+            .Err(e) => {
+                std.sys.Stdio.eprintln("page failed: $e")
+                http.Response.status(503)
+            }
+        }
+    }
+}
+
+fn health(silence: i64) -> http.Response {
+    if silence < 600 { http.Response.text(200, "ok") } else { http.Response.text(500, "collector stopped") }
+}
+
+@derive(Show)
+pub struct PageError { why: str }
+
+fn render(state: std.sync.Mutex<State>, zone: time.TimeZone, id: Option<i64>) -> http.Response
+    needs { sql.Db, std.sys.Clock }
+    fails { PageError }
+{
+    let now = clock()
+    try {
+        state.with({ mut s =>
+            let status: u16 = 200
+            let html: Option<str> = .None
+            if id is .Some(n) {
+                let shown = spotter.page.flight(s.stats, zone, n)?
+                if shown is .None { status = 404 }
+                html = spotter.page.fill(s.shell, shown ?? spotter.page.missing())
+            } else {
+                if s.index is .None || now - s.index_at >= CACHE {
+                    let quiet: Option<i64> = if now - s.heard > 900 { .Some(s.heard) } else { .None }
+                    s.index = .Some(spotter.page.index(s.stats, zone, quiet)?)
+                    s.index_at = now
+                }
+                if s.index is .Some(page) { html = spotter.page.fill(s.shell, page) }
+            }
+            let .Some(body) = html else { fail PageError { why: "the shell has no slot" } }
+            http.Response.text(status, body)
+                .with_content_type("text/html; charset=utf-8")
+                .with_header("Cache-Control", "public, max-age=60")
+        })
+    } catch {
+        PageError { why } => fail PageError { why }
+        std.json.Bad { .. } => fail PageError { why: "a stored trail is damaged" }
+        _ => fail PageError { why: "the database failed" }
+    }
+}
+
+/// Runs recorded `aircraft.pb` files through the log and prints what would be kept.
+fn replay(dir: str)
+    needs { sql.Db, http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { sql.Error, std.sys.IoError, proto.Error }
+{
+    if spotter.airframes.stale(clock())? { refresh_lists(Settings.read().airlines_url)? }
+    let stats = spotter.flights.stats()?
+    let updates: Vec<spotter.feed.Update> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.name.ends_with(".pb") {
+            let data = std.sys.Fs.read("$dir/${entry.name}")?
+            updates.push(spotter.feed.decode(data)?)
+        }
+    }
+    updates.sort_by { a, b => a.now.cmp(b.now) }
+    let tracker = spotter.track.Tracker.new()
+    let flights: Vec<spotter.flights.Flight> = []
+    for update in updates {
+        for trail in tracker.ingest(update) {
+            if spotter.flights.record(mut stats, trail)? is .Some(f) { flights.push(f.clone()) }
+        }
+    }
+    for trail in tracker.drain() {
+        if spotter.flights.record(mut stats, trail)? is .Some(f) { flights.push(f.clone()) }
+    }
+    flights.sort_by { a, b => spotter.rarity.by_size(stats.score(b).0, stats.score(a).0) }
+    let out = "${updates.len()} snapshots, ${flights.len()} flights\n"
+    for i in 0..std.num.min(flights.len(), 40) {
+        let f = flights[i]
+        let (score, reasons) = stats.score(f)
+        std.text.push_pad_start(mut out, std.text.fmt_f64_fixed_ties_even(score, 1), 5, std.text.Char(32))
+        out.push("  ")
+        std.text.push_pad_end(mut out, f.callsign, 8, std.text.Char(32))
+        out.push(" ")
+        std.text.push_pad_end(mut out, f.icao_type, 5, std.text.Char(32))
+        out.push(" ")
+        std.text.push_pad_end(mut out, f.name, 28, std.text.Char(32))
+        for r in 0..reasons.len() {
+            out.push(if r == 0 { " " } else { " | " })
+            out.push("${std.text.fmt_f64_fixed_ties_even(reasons[r].bits, 1)} ${reasons[r].text}")
+        }
+        out.push("\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}

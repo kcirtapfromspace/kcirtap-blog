@@ -1,0 +1,114 @@
+namespace spotter.track
+
+/// A trail flown at 120 kt through points given in nautical miles, one fix every five seconds.
+pub fn fly(corners: [(f64, f64)]) -> Vec<Point> {
+    let step = 120.0 / 3600.0 * 5.0
+    let points: Vec<Point> = []
+    for c in 1..corners.len() {
+        let (x, y) = corners[c - 1]
+        let dx = corners[c].0 - x
+        let dy = corners[c].1 - y
+        let steps = std.num.max(std.f64.ceil(std.f64.hypot(dx, dy) / step).to_u64(), 1)
+        for i in 0..steps {
+            let f = i.to_f64() / steps.to_f64()
+            points.push(Point {
+                t: points.len().to_i64() * 5
+                lat: 39.0 + (y + dy * f) / 60.0
+                lon: -105.0 + (x + dx * f) / 60.0 / std.f64.cos(39.0 * DEGREE)
+                alt: 9000
+                gs: 120
+            })
+        }
+    }
+    points
+}
+
+pub fn trail_of(addr: u32, callsign: str, move points: Vec<Point>) -> Trail {
+    Trail { addr, callsign: callsign.clone(), points }
+}
+
+fn circle(turns: f64, side: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for i in 0..=(turns * 24.0).to_u64() {
+        let angle = i.to_f64() / 24.0 * 360.0 * DEGREE
+        out.push((side * std.f64.sin(angle), std.f64.cos(angle)))
+    }
+    out
+}
+
+test "a straight flight has no loops or legs" {
+    let s = shape(fly([(0.0, 0.0), (60.0, 20.0)]))
+    assert s.loops == 0
+    assert s.legs == 0
+}
+
+test "circles are counted in either direction" {
+    assert shape(fly(circle(5.3, 1.0))).loops == 5
+    assert shape(fly(circle(5.3, -1.0))).loops == 5
+}
+
+test "a survey grid counts passes, not loops" {
+    let corners: Vec<(f64, f64)> = []
+    for row in 0..8 {
+        let y = row.to_f64() * 0.5
+        let even = row % 2 == 0
+        corners.push((if even { 0.0 } else { 10.0 }, y))
+        corners.push((if even { 10.0 } else { 0.0 }, y))
+    }
+    let s = shape(fly(corners))
+    assert s.loops == 0
+    assert s.legs == 8
+}
+
+test "one bad reading does not set a record" {
+    let points = fly([(0.0, 0.0), (10.0, 0.0)])
+    points[5].alt = 99_000
+    assert shape(points).max_alt == 9000
+}
+
+test "simplify keeps the ends and the corners" {
+    let points = fly([(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)])
+    let simple = simplify(points)
+    assert simple.len() == 3
+    assert simple[0] == points[0]
+    assert simple[2] == points[points.len() - 1]
+}
+
+fn heard(now: i64, lat: f64, squawk: u32, flight: str) -> spotter.feed.Update {
+    let a = spotter.feed.Aircraft { addr: 0xA12345, lat, lon: -105.0, alt_baro: 9000, squawk, flight: flight.clone() }
+    spotter.feed.Update { now, aircraft: [a] }
+}
+
+test "a long silence ends the flight" {
+    let tracker = Tracker.new()
+    assert tracker.ingest(heard(1000, 39.0, 0, "")).is_empty()
+    assert tracker.ingest(heard(1500, 39.1, 0, "")).is_empty()
+    let ended = tracker.ingest(heard(2200, 39.2, 0, ""))
+    assert ended.len() == 1
+    assert ended[0].points.len() == 2
+    assert tracker.drain()[0].points.len() == 1
+}
+
+test "impossible jumps are dropped" {
+    let tracker = Tracker.new()
+    let lats: Vec<f64> = [39.0, 39.01, 45.0, 39.02]
+    for i in 0..lats.len() { let _ = tracker.ingest(heard(1000 + i.to_i64() * 5, lats[i], 0, "")) }
+    assert tracker.drain()[0].points.len() == 3
+}
+
+fn emergency_after(polls: i64) -> u32 {
+    let tracker = Tracker.new()
+    for i in 0..polls { let _ = tracker.ingest(heard(1000 + i * 5, 39.0 + i.to_f64() / 1000.0, 0x7700, "")) }
+    tracker.drain()[0].emergency
+}
+
+test "an emergency has to last" {
+    assert emergency_after(3) == 0
+    assert emergency_after(8) == 0x7700
+}
+
+test "callsigns are stripped to letters and digits" {
+    let tracker = Tracker.new()
+    let _ = tracker.ingest(heard(1000, 39.0, 0, "<b>N1&  "))
+    assert tracker.drain()[0].callsign == "BN1"
+}
