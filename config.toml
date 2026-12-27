@@ -67,6 +67,11 @@ url = "/radar/"
 aliases = "radar ads-b"
 
 [[extra.projects]]
+name = "Rare Flights"
+url = "/flights/"
+aliases = "radar ads-b aircraft trails"
+
+[[extra.projects]]
 name = "Nerudo"
 url = "https://nerudo.dev/"
 

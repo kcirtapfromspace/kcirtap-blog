@@ -1,0 +1,102 @@
+# Rare flights: logs every flight the ADS-B receiver hears and writes kcirtap.io/flights/.
+# Source in spotter/. CI sets the image tag from the content of that folder.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spotter-data
+  namespace: kcirtap
+  labels:
+    app.kubernetes.io/name: spotter
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+  storageClassName: longhorn
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spotter
+  namespace: kcirtap
+  labels:
+    app.kubernetes.io/name: spotter
+    app.kubernetes.io/component: flights
+spec:
+  # One writer to one SQLite file.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spotter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spotter
+        app.kubernetes.io/component: flights
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: spotter
+          image: ghcr.io/kcirtapfromspace/kcirtap-blog:spotter-eaf8b751b92e
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "10m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: spotter-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spotter
+  namespace: kcirtap
+  labels:
+    app.kubernetes.io/name: spotter
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: spotter
