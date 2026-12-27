@@ -4,6 +4,11 @@
 const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet';
 const PROTOMAPS = 'https://unpkg.com/protomaps-leaflet@5.1.0/dist/protomaps-leaflet.js';
 
+const PHOTOS = 'https://api.planespotters.net/pub/photos/hex/';
+
+const figure = document.querySelector('.flights-photo');
+if (figure) showPhoto(figure);
+
 const data = document.querySelector('#flight-trail');
 if (data) start(JSON.parse(data.textContent));
 
@@ -12,6 +17,24 @@ function script(src) {
         const tag = Object.assign(document.createElement('script'), { src, onload: resolve, onerror: reject });
         document.head.append(tag);
     });
+}
+
+// Planespotters.net asks for three things: the visitor's browser fetches the photo from there,
+// the photographer is named, and the photo links back.
+async function showPhoto(figure) {
+    figure.hidden = false;
+    const reply = await fetch(PHOTOS + figure.dataset.hex).then(r => r.json()).catch(() => ({}));
+    const photo = reply.photos?.[0];
+    if (!photo) {
+        figure.remove();
+        return;
+    }
+    const { src, size } = photo.thumbnail_large;
+    const link = Object.assign(document.createElement('a'), { href: photo.link });
+    link.append(Object.assign(new Image(size.width, size.height), { src, alt: document.querySelector('h1').textContent }));
+    const credit = document.createElement('figcaption');
+    credit.textContent = `File photo © ${photo.photographer} / Planespotters.net`;
+    figure.replaceChildren(link, credit);
 }
 
 function band(alt) {
