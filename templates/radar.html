@@ -301,7 +301,7 @@
         var h = '<b>' + id + '</b>';
         h += '<br>Alt: ' + fmtAlt(ac.alt_baro);
         if (ac.gs != null) h += '<br>Speed: ' + Math.round(ac.gs) + ' kts';
-        if (ac.squawk) h += '<br>Squawk: ' + ac.squawk.toString().padStart(4, '0');
+        if (ac.squawk) h += '<br>Squawk: ' + ac.squawk.toString(16).padStart(4, '0');
         h += '<br>Range: ' + dist.toFixed(1) + ' nm';
         return h;
     }
