@@ -1,0 +1,60 @@
+/// The part of readsb-protobuf's `aircraft.pb` that the log needs.
+namespace spotter.feed
+
+pub struct Update {
+    /// Unix seconds. The only clock the tracker uses, so recordings replay exactly.
+    pub now: i64 = 0
+    pub aircraft: Vec<Aircraft> = []
+}
+
+pub struct Aircraft {
+    pub addr: u32 = 0
+    pub flight: str = ""
+    /// Four octal digits packed as hex: squawk 7700 arrives as 0x7700.
+    pub squawk: u32 = 0
+    pub alt_baro: i32 = 0
+    pub lat: f64 = 0.0
+    pub lon: f64 = 0.0
+    /// 1 is on the ground.
+    pub air_ground: i32 = 0
+    pub gs: u32 = 0
+    /// Seconds since the position was last updated.
+    pub seen_pos: u32 = 0
+    /// 0 to 2 carry a real ICAO address. Higher values are ground rebroadcasts or guesses.
+    pub addr_type: i32 = 0
+}
+
+pub fn decode(data: [u8]) -> Update fails { proto.Error } {
+    let update = Update {}
+    let r = proto.Reader.new(data, proto.Options {})?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => update.now = r.uint64(data, f)?.to_i64()
+            15 => update.aircraft.push(aircraft(r.child(data, f)?, data)?)
+            _ => {}
+        }
+    }
+    update
+}
+
+priv fn aircraft(reader: proto.Reader, data: [u8]) -> Aircraft fails { proto.Error } {
+    let a = Aircraft {}
+    let r = reader
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => a.addr = r.uint32(data, f)?
+            // From the air, so not always UTF-8. The tracker keeps only letters and digits.
+            2 => a.flight = std.text.from_utf8_lossy(r.bytes_view(data, f)?)
+            3 => a.squawk = r.uint32(data, f)?
+            5 => a.alt_baro = r.int32(data, f)?
+            8 => a.lat = r.double(data, f)?
+            9 => a.lon = r.double(data, f)?
+            15 => a.air_ground = r.enum_i32(data, f)?
+            23 => a.gs = r.uint32(data, f)?
+            41 => a.seen_pos = r.uint32(data, f)?
+            100 => a.addr_type = r.enum_i32(data, f)?
+            _ => {}
+        }
+    }
+    a
+}

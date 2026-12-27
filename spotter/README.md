@@ -1,5 +1,7 @@
 # spotter
 
+The live site runs the Blood version, `../spotter-blood`. This one is kept for going back to.
+
 Logs every flight the home ADS-B receiver hears, scores how unusual each one is, and writes
 [kcirtap.io/flights/](https://kcirtap.io/flights/). Nothing needs doing by hand.
 

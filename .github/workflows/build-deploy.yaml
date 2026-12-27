@@ -58,7 +58,7 @@ jobs:
           fi
 
   # ─────────────────────────────────────────────────────────────
-  # RARE FLIGHTS SERVICE (spotter/)
+  # RARE FLIGHTS SERVICE (spotter-blood/)
   # ─────────────────────────────────────────────────────────────
   spotter:
     needs: check
@@ -80,11 +80,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Tagged by the content of spotter/, so blog posts don't rebuild or restart it.
+      # Tagged by the content of spotter-blood/, so blog posts don't rebuild or restart it.
       - name: Look for an image of this source
         id: tag
         run: |
-          tag="spotter-$(git rev-parse HEAD:spotter | cut -c1-12)"
+          tag="spotter-$(git rev-parse HEAD:spotter-blood | cut -c1-12)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if docker manifest inspect "$REGISTRY/$IMAGE_NAME:$tag" > /dev/null; then
             echo "built=true" >> "$GITHUB_OUTPUT"
@@ -98,11 +98,11 @@ jobs:
         if: steps.tag.outputs.built != 'true'
         uses: docker/build-push-action@v5
         with:
-          context: spotter
+          context: spotter-blood
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha,scope=spotter
-          cache-to: type=gha,mode=max,scope=spotter
+          cache-from: type=gha,scope=spotter-blood
+          cache-to: type=gha,mode=max,scope=spotter-blood
 
   build:
     needs: [check, spotter]
