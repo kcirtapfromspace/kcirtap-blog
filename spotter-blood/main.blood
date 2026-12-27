@@ -66,10 +66,12 @@ pub fn main() -> u8 fails { std.sys.IoError, sql.Error, time.TzError, proto.Erro
             let signals = std.sys.Signals.open([.Int, .Term])?
             defer { signals.close() ?? () }
             std.sys.Stdio.eprintln("listening on port $port")
+            // A browser, Cloudflare and nginx together send more headers than Blood takes by default.
+            let options = http.ServeOptions { config: http.Config { max_head: 65_536, max_headers: 256 } }
             let served: Option<()> = provide { Site(state, zone) } {
                 scope {
                     let collector = fork { collect(state, zone, stop, settings) }
-                    let served: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
+                    let served: Option<()> = try http.serve_on_signals(listener, signals, options, { _ => .Continue })
                     stop.notify_all()
                     std.tasks.Task.join_ok(move collector)
                     served
