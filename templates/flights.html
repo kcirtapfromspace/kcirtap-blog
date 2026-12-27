@@ -1,5 +1,5 @@
 {% extends "page.html" %}
-{# The spotter service fills <flight-log> and replaces the title on flight pages. See spotter/src/page.rs. #}
+{# The spotter service fills <flight-log> and replaces the title on flight pages. See spotter-blood/page.blood. #}
 
 {% block head_extra %}
 <script type="module" src="{{ get_url(path='flights.js', cachebust=true) }}" data-basemap="{{ get_url(path='basemap.js', cachebust=true) }}" id="flights-js"></script>

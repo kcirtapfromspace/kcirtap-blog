@@ -1,4 +1,4 @@
-// Rare flights. The markup comes from the spotter service (spotter/src/page.rs).
+// Rare flights. The markup comes from the spotter service (spotter-blood/page.blood).
 @use "variables" as *;
 
 // Altitude, low to high. One hue in even steps, checked for contrast on both backgrounds.
@@ -70,6 +70,17 @@ $altitude-dark: #1757ac, #338ced, #84b9f3, #cce3fd;
   list-style: none;
 
   li { margin: 0; }
+}
+
+.flights-photo {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+
+  // The place is kept while the photo loads.
+  &:empty { max-width: 420px; aspect-ratio: 3 / 2; }
+  img { display: block; max-width: 100%; height: auto; margin: 0 0 0.375rem; border-radius: $radius-md; }
 }
 
 .signature {
