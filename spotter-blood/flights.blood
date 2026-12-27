@@ -29,6 +29,7 @@ pub fn create_tables() needs { sql.Db } fails { sql.Error } {
             id INTEGER PRIMARY KEY, addr INT, started INT, ended INT, callsign TEXT, reg TEXT,
             type TEXT, name TEXT, operator TEXT, country TEXT, tag TEXT, emergency INT,
             max_alt INT, max_gs INT, loops INT, legs INT, trail TEXT);
+        CREATE TABLE IF NOT EXISTS airborne(addr INTEGER PRIMARY KEY, callsign TEXT, emergency INT, trail TEXT);
         CREATE INDEX IF NOT EXISTS flight_ended ON flight(ended);
         CREATE INDEX IF NOT EXISTS flight_kept ON flight(ended) WHERE trail IS NOT NULL;
         """)?
@@ -105,6 +106,55 @@ pub fn record(mut stats: spotter.rarity.Stats, trail: spotter.track.Trail) -> Op
 
 @derive(sql.Row, Copy)
 priv struct NewId { id: i64 }
+
+/// Puts an unfinished flight aside at shutdown, so that it is logged once, when it ends.
+pub fn park(mut stats: spotter.rarity.Stats, trail: spotter.track.Trail, now: i64)
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let n = trail.points.len()
+    if n == 0 { return }
+    if spotter.airframes.identify(trail.addr, trail.callsign)?.opted_out {
+        // Its address must not reach the disk. If it is still here, it is logged after the restart.
+        if now - trail.points[n - 1].t > 60 { let _ = record(mut stats, trail)? }
+        return
+    }
+    let points = write_trail(trail.points)
+    let _ = sql"INSERT OR REPLACE INTO airborne VALUES (${trail.addr}, ${trail.callsign}, ${trail.emergency}, $points)".exec()?
+}
+
+@derive(sql.Row)
+priv struct Parked { addr: u32, callsign: str, emergency: u32, trail: str }
+
+/// Goes on with what `park` put aside.
+pub fn unpark(mut tracker: spotter.track.Tracker) needs { sql.Db } fails { sql.Error } {
+    for row in move sql"SELECT addr, callsign, emergency, trail FROM airborne".query_as<Parked>()? {
+        let points = parse_trail(row.trail) catch { std.json.Bad { .. } => [] }
+        if !points.is_empty() { tracker.resume(row.addr, row.callsign, row.emergency, move points) }
+    }
+    let _ = sql"DELETE FROM airborne".exec()?
+}
+
+/// Joins flights of the last day that a restart cut in two, and says whether there were any.
+/// Restarts before `park` existed did that, and so does the Rust version. The tracker itself never
+/// leaves less than `GAP` between two flights of one aircraft.
+pub fn join_split(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let day = select(sql"WHERE addr != 0 AND ended > ${now - 86_400} ORDER BY addr, started")?
+    let joined = false
+    let first: i64 = 0
+    for i in 0..day.len() {
+        if i == 0 || day[i].addr != day[i - 1].addr || day[i].started - day[i - 1].ended > spotter.track.GAP {
+            first = day[i].id
+            continue
+        }
+        let b = day[i]
+        let trail = sql"SELECT trail FROM flight WHERE id = ${b.id}".scalar<Option<str>>()?
+        let _ = sql"UPDATE flight SET ended = ${b.ended}, max_alt = max(max_alt, ${b.shape.max_alt}), max_gs = max(max_gs, ${b.shape.max_gs}), loops = loops + ${b.shape.loops}, legs = max(legs, ${b.shape.legs}), emergency = max(emergency, ${b.emergency}), operator = CASE WHEN callsign = '' THEN ${b.operator} ELSE operator END, callsign = CASE WHEN callsign = '' THEN ${b.callsign} ELSE callsign END, trail = coalesce(substr(trail, 1, length(trail) - 1) || ',' || substr($trail, 2), trail, $trail) WHERE id = $first".exec()?
+        let _ = sql"DELETE FROM flight WHERE id = ${b.id}".exec()?
+        joined = true
+    }
+    joined
+}
 
 pub fn forget_old(now: i64) needs { sql.Db } fails { sql.Error } {
     let before = now - REMEMBER

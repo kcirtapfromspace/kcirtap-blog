@@ -2,7 +2,7 @@
 namespace spotter.track
 
 /// An aircraft not heard for this long has left. If it returns, that is a new flight.
-const GAP: i64 = 600
+pub const GAP: i64 = 600
 /// Faster than anything that flies here, so a bigger jump is a bad position.
 const MAX_KT: f64 = 1500.0
 /// Snapshots in a row (about 30 s) before an emergency squawk counts.
@@ -33,6 +33,11 @@ pub struct Tracker {
 
 pub fn Tracker.new() -> Tracker { Tracker { live: Map.new() } }
 
+/// Goes on with a flight that a restart interrupted.
+pub fn Tracker.resume(mut tracker: Tracker, addr: u32, callsign: str, emergency: u32, move points: Vec<Point>) {
+    let _ = tracker.live.insert(addr, Trail { addr, callsign: callsign.clone(), points, emergency })
+}
+
 /// Adds a snapshot and returns the flights that ended before it.
 pub fn Tracker.ingest(mut tracker: Tracker, update: spotter.feed.Update) -> Vec<Trail> {
     let now = update.now
@@ -54,7 +59,7 @@ pub fn Tracker.ingest(mut tracker: Tracker, update: spotter.feed.Update) -> Vec<
     ended
 }
 
-/// Everything still in the air, for shutdown and for the end of a replay.
+/// Everything still being followed, for shutdown and for the end of a replay.
 pub fn Tracker.drain(mut tracker: Tracker) -> Vec<Trail> {
     let out: Vec<Trail> = []
     for entry in move std.mem.replace(mut tracker.live, Map.new()).into_entries() {
