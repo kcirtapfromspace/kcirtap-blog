@@ -39,19 +39,25 @@ test "old days are thinned to what was shown" {
         let zone = time.TimeZone.fixed(-7 * 3600, "MST")
         let stats = spotter.flights.fill_sample()?
         let _ = spotter.flights.record(mut stats, spotter.flights.passing(0x4CC001, "ICE671"))?
-        for _ in 0..PER_DAY + 2 {
-            let _ = sql"INSERT INTO flight SELECT NULL, addr, started, ended, callsign, reg, type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs, trail FROM flight LIMIT 1".exec()?
+        for i in 1..=PER_LIST + 2 {
+            let _ = sql"INSERT INTO flight SELECT NULL, addr + ${i.to_i64()}, started, ended, callsign, reg, type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs, trail FROM flight LIMIT 1".exec()?
         }
         thin(stats, zone, 86_400)?
-        assert spotter.flights.kept()?.len() == PER_DAY + 3
+        assert spotter.flights.kept()?.len() == PER_LIST + 3
         thin(stats, zone, 30 * 86_400)?
-        assert spotter.flights.kept()?.len() == PER_DAY
-        assert spotter.flights.stats()?.total.to_u64() == PER_DAY + 3
+        assert spotter.flights.kept()?.len() == PER_LIST
+        assert spotter.flights.stats()?.total.to_u64() == PER_LIST + 3
     }
 }
 
 fn made(addr: u32, score: f64, day: i64) -> Scored {
-    Scored { flight: spotter.flights.Flight { addr }, score, reasons: [], day }
+    Scored { flight: spotter.flights.Flight { addr }, score, pattern: 0.0, reasons: [], day }
+}
+
+fn circled(addr: u32, score: f64, pattern: f64) -> Scored {
+    let s = made(addr, score, 26)
+    s.pattern = pattern
+    s
 }
 
 test "an aircraft is listed once with its best flight" {
@@ -60,4 +66,37 @@ test "an aircraft is listed once with its best flight" {
     assert chosen.days.len() == 2
     assert chosen.flights[chosen.days[0][0]].flight.addr == 2
     assert chosen.flights[chosen.days[1][0]].score == 12.0
+}
+
+test "unusual paths come first and rare aircraft fill the rest" {
+    let all: Vec<Scored> = []
+    for i in 0..8u32 { all.push(made(10 + i, 12.0, 26)) }
+    for i in 0..5u32 { all.push(circled(20 + i, 5.0, 3.0 + i.to_f64())) }
+    let chosen = choose(move all)
+    for list in [chosen.days[0].clone(), chosen.best.clone()] {
+        let addrs: Vec<u32> = []
+        for i in list { addrs.push(chosen.flights[i].flight.addr) }
+        assert addrs.len() == PER_LIST
+        assert addrs[0] == 24 && addrs[1] == 23 && addrs[2] == 22
+        assert addrs[3] < 20 && addrs[4] < 20 && addrs[5] < 20
+    }
+}
+
+test "a circling aircraft of a common type keeps its trail" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let stats = spotter.flights.fill_sample()?
+        let trail = spotter.flights.passing(0xA7F001, "N1TEST")
+        let start = trail.points[0]
+        trail.points.clear()
+        for i in 0..200i64 {
+            let angle = i.to_f64() * 0.1
+            let lat = start.lat + 0.03 * std.f64.sin(angle)
+            let lon = start.lon + 0.03 * std.f64.cos(angle)
+            trail.points.push(spotter.track.Point { t: start.t + i * 10, lat, lon, alt: 7000, gs: 100 })
+        }
+        let .Some(logged) = spotter.flights.record(mut stats, trail)? else { fail std.NotFound {} }
+        assert logged.shape.loops >= 2
+        assert stats.score(logged).0 < spotter.flights.KEEP_BITS
+        assert spotter.flights.find(logged.id)? is .Some(_)
+    }
 }

@@ -96,7 +96,8 @@ pub fn record(mut stats: spotter.rarity.Stats, trail: spotter.track.Trail) -> Op
         f.reg = ""
     }
     stats.add(f)
-    let keep = !opted_out && n >= 20 && stats.score(f).0 >= KEEP_BITS
+    let unusual = stats.score(f).0 >= KEEP_BITS || !stats.pattern(f.shape).is_empty()
+    let keep = !opted_out && n >= 20 && unusual
     let text: Option<str> = if keep { .Some(write_trail(spotter.track.simplify(trail.points))) } else { .None }
     f.id = sql"INSERT INTO flight(addr, started, ended, callsign, reg, type, name, operator, country, tag, emergency, max_alt, max_gs, loops, legs, trail) VALUES (${f.addr}, ${f.started}, ${f.ended}, ${f.callsign}, ${f.reg}, ${f.icao_type}, ${f.name}, ${f.operator}, ${f.country}, ${f.tag}, ${f.emergency}, ${f.shape.max_alt}, ${f.shape.max_gs}, ${f.shape.loops}, ${f.shape.legs}, $text) RETURNING id".returning_one<NewId>()?.id
     .Some(f)
